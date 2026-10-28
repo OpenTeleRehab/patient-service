@@ -48,7 +48,7 @@ class TreatmentActivityHelper
         if ($exerciseIds->count()) {
             $response = Http::withToken($access_token)->get(env('ADMIN_SERVICE_URL') . '/exercise/list/by-ids', [
                 'exercise_ids' => $exerciseIds->toArray(),
-                'lang' => $request->get('lang')
+                'lang' => $request->input('lang')
             ]);
 
             if (!empty($response) && $response->successful()) {
@@ -59,7 +59,7 @@ class TreatmentActivityHelper
         if ($materialIds->count()) {
             $response = Http::withToken($access_token)->get(env('ADMIN_SERVICE_URL') . '/education-material/list/by-ids', [
                 'material_ids' => $materialIds->toArray(),
-                'lang' => $request->get('lang')
+                'lang' => $request->input('lang')
             ]);
 
             if (!empty($response) && $response->successful()) {
@@ -70,7 +70,7 @@ class TreatmentActivityHelper
         if ($questionnaireIds->count()) {
             $response = Http::withToken($access_token)->get(env('ADMIN_SERVICE_URL') . '/questionnaire/list/by-ids', [
                 'questionnaire_ids' => $questionnaireIds->toArray(),
-                'lang' => $request->get('lang')
+                'lang' => $request->input('lang')
             ]);
 
             if (!empty($response) && $response->successful()) {

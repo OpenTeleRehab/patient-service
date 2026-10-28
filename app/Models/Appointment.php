@@ -11,8 +11,8 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Http;
 use Spatie\Activitylog\Models\Activity as ActivityLog;
-use Spatie\Activitylog\Traits\LogsActivity;
-use Spatie\Activitylog\LogOptions;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 class Appointment extends Model
 {
@@ -56,24 +56,25 @@ class Appointment extends Model
     /**
      * Get the options for activity logging.
      *
-     * @return \Spatie\Activitylog\LogOptions
+     * @return \Spatie\Activitylog\Support\LogOptions
      */
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
             ->logAll()
             ->logOnlyDirty()
-            ->dontSubmitEmptyLogs()
-            ->logExcept(['id', 'created_at', 'updated_at', 'created_by_therapist', 'patient_id', 'therapist_id']);
+            ->dontLogEmptyChanges()
+            ->logExcept(['id', 'created_at', 'updated_at', 'created_by_therapist']);
     }
 
     /**
      * Modify the activity properties before it is saved.
      *
      * @param \Spatie\Activitylog\Models\Activity $activity
+     * @param string $eventName
      * @return void
      */
-    public function tapActivity(ActivityLog $activity)
+    public function beforeActivityLogged(ActivityLog $activity, string $eventName)
     {
         $authUser = Auth::user();
         if ($authUser->therapist_user_id || $authUser->admin_user_id) {

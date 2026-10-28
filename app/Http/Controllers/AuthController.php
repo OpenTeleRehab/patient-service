@@ -31,11 +31,11 @@ class AuthController extends Controller
             ->firstOrFail();
 
         // Accept terms of services and privacy policy.
-        $data = ['term_and_condition_id' => $request->get('term_and_condition_id'), 'privacy_and_policy_id' => $request->get('privacy_and_policy_id')];
+        $data = ['term_and_condition_id' => $request->input('term_and_condition_id'), 'privacy_and_policy_id' => $request->input('privacy_and_policy_id')];
 
         // Update user language.
         if ($request->has('language')) {
-            $data['language_id'] = $request->get('language');
+            $data['language_id'] = $request->input('language');
         }
 
         $user->update($data);
@@ -88,7 +88,7 @@ class AuthController extends Controller
                 if ($user->email !== env('KEYCLOAK_BACKEND_USERNAME') && $user->phone) {
                     ActivityLog::create([
                         'log_name' => 'patient_service',
-                        'properties' => [
+                        'attribute_changes' => [
                             'attributes' => ['identity' => $user->identity],
                         ],
                         'event' => 'login',
@@ -196,7 +196,7 @@ class AuthController extends Controller
     {
         $user = Auth::user();
         $user->update([
-            'term_and_condition_id' => $request->get('term_and_condition_id'),
+            'term_and_condition_id' => $request->input('term_and_condition_id'),
         ]);
 
         return ['success' => true, 'data' => ['token' => $request->bearerToken()]];
@@ -211,7 +211,7 @@ class AuthController extends Controller
     {
         $user = Auth::user();
         $user->update([
-            'privacy_and_policy_id' => $request->get('privacy_and_policy_id'),
+            'privacy_and_policy_id' => $request->input('privacy_and_policy_id'),
         ]);
 
         return ['success' => true, 'data' => ['token' => $request->bearerToken()]];
@@ -226,7 +226,7 @@ class AuthController extends Controller
     {
         $user = Auth::user();
         $user->update([
-            'kid_theme' => $request->get('kid_theme'),
+            'kid_theme' => $request->input('kid_theme'),
         ]);
 
         return ['success' => true, 'data' => ['profile' => new ProfileResource($user)]];
@@ -241,8 +241,8 @@ class AuthController extends Controller
     {
         $user = Auth::user();
 
-        $fcmToken = $request->get('firebase_token');
-        $deviceId = $request->get('device_id');
+        $fcmToken = $request->input('firebase_token');
+        $deviceId = $request->input('device_id');
 
         // Update the user's firebase token.
         $user->update(['firebase_token' => $fcmToken]);
@@ -263,7 +263,7 @@ class AuthController extends Controller
             Log::error('Error deleting existing device tokens', ['error' => $e->getMessage()]);
         }
 
-        return ['success' => true, 'data' => ['firebase_token' => $request->get('firebase_token')]];
+        return ['success' => true, 'data' => ['firebase_token' => $request->input('firebase_token')]];
     }
 
     /**
@@ -273,7 +273,7 @@ class AuthController extends Controller
      */
     public function deleteFirebaseToken(Request $request)
     {
-        $fcmToken = $request->get('firebase_token');
+        $fcmToken = $request->input('firebase_token');
 
         User::where('firebase_token', $fcmToken)->update(['firebase_token' => null]);
 

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use OpenApi\Attributes as OA;
 use App\Events\PodcastCalculatorEvent;
 use App\Events\TreatmentPlanEvent;
 use App\Exports\TreatmentPlanExport;
@@ -27,38 +28,32 @@ use Illuminate\Support\Facades\Log;
 class TreatmentPlanController extends Controller
 {
     /**
-     * @OA\Get(
-     *     path="/api/treatment-plan",
-     *     tags={"Treatment plan"},
-     *     summary="Treatment plan list",
-     *     operationId="treatmentPlanList",
-     *     @OA\Parameter(
-     *         name="page_size",
-     *         in="query",
-     *         description="Limit",
-     *         required=true,
-     *         @OA\Schema(
-     *             type="integer"
-     *         )
-     *     ),
-     *     @OA\Response(
-     *         response="200",
-     *         description="successful operation"
-     *     ),
-     *     @OA\Response(response=400, description="Bad request"),
-     *     @OA\Response(response=404, description="Resource Not Found"),
-     *     @OA\Response(response=401, description="Authentication is required"),
-     *     security={
-     *         {
-     *             "oauth2_security": {}
-     *         }
-     *     },
-     * )
-     *
      * @param \Illuminate\Http\Request $request
      *
      * @return array
      */
+    #[OA\Get(
+        path: '/api/treatment-plan',
+        tags: ['Treatment plan'],
+        summary: 'Treatment plan list',
+        operationId: 'treatmentPlanList',
+        security: [['oauth2_security' => []]],
+        parameters: [
+            new OA\Parameter(
+                name: 'page_size',
+                in: 'query',
+                description: 'Limit',
+                required: true,
+                schema: new OA\Schema(type: 'integer'),
+            ),
+        ],
+        responses: [
+            new OA\Response(response: '200', description: 'successful operation'),
+            new OA\Response(response: 400, description: 'Bad request'),
+            new OA\Response(response: 404, description: 'Resource Not Found'),
+            new OA\Response(response: 401, description: 'Authentication is required'),
+        ],
+    )]
     public function index(Request $request)
     {
         $data = $request->all();
@@ -85,8 +80,8 @@ class TreatmentPlanController extends Controller
             $query = TreatmentPlan::whereIn('patient_id', $patientIds);
         }
 
-        if (isset($data['id'])) {
-            $query = TreatmentPlan::where('id', $data['id']);
+        if (isset($data['treatment_plan_id'])) {
+            $query = TreatmentPlan::where('id', $data['treatment_plan_id']);
         }
 
         if (isset($data['patient_id'])) {
@@ -100,7 +95,7 @@ class TreatmentPlanController extends Controller
         }
 
         if (isset($data['filters'])) {
-            $filters = $request->get('filters');
+            $filters = $request->input('filters');
             $query->where(function ($query) use ($filters) {
                 foreach ($filters as $filter) {
                     $filterObj = json_decode($filter);
@@ -125,11 +120,34 @@ class TreatmentPlanController extends Controller
                         $endDate->format('Y-m-d');
                         $query->whereDate($filterObj->columnName, '>=', $startDate)
                             ->whereDate($filterObj->columnName, '<=', $endDate);
+                    } elseif ($filterObj->columnName === 'creator_name' && $filterObj->value !== '') {
+                        $response = Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))
+                            ->get(env('THERAPIST_SERVICE_URL') . '/therapist/by-name', [
+                                'name' => $filterObj->value,
+                            ]);
+
+                        if ($response->successful()) {
+                            $query->whereIn('created_by', $response->json('data', []));
+                        }
                     } else {
                         $query->where($filterObj->columnName, 'like', '%' . $filterObj->value . '%');
                     }
                 }
             });
+        }
+
+        // Therapists and PHC workers may only list treatment plans of patients they are the lead or a supplementary therapist/PHC worker of.
+        $authUserId = (int)($authUser->therapist_user_id ?? 0);
+        if ($authUserId && $authUser->user_type === User::GROUP_THERAPIST) {
+            $query->whereIn('patient_id', User::select('id')->where(function ($q) use ($authUserId) {
+                $q->where('therapist_id', $authUserId)
+                    ->orWhereJsonContains('secondary_therapists', $authUserId);
+            }));
+        } elseif ($authUserId && $authUser->user_type === User::GROUP_PHC_WORKER) {
+            $query->whereIn('patient_id', User::select('id')->where(function ($q) use ($authUserId) {
+                $q->where('phc_worker_id', $authUserId)
+                    ->orWhereJsonContains('supplementary_phc_workers', $authUserId);
+            }));
         }
 
         $treatmentPlans = $query->paginate($data['page_size']);
@@ -154,9 +172,11 @@ class TreatmentPlanController extends Controller
 
         $therapistUsers = collect($therapistUsersRes->json('data', []))->keyBy('id');
         if ($therapistUsers->isNotEmpty()) {
-            $treatmentPlans->transform(function ($treatmentPlan) use ($therapistUsers, $authUser) {
+            $translations = TranslationHelper::getTranslations($authUser->language_id);
+
+            $treatmentPlans->transform(function ($treatmentPlan) use ($therapistUsers, $authUser, $translations) {
                 $createdBy = $therapistUsers->get($treatmentPlan->created_by);
-                $treatmentPlan->creator_name = UserHelper::getFullName(data_get($createdBy, 'last_name', ''), data_get($createdBy, 'first_name', ''), $authUser->language_id);
+                $treatmentPlan->creator_name = UserHelper::getFullName(data_get($createdBy, 'last_name', ''), data_get($createdBy, 'first_name', ''), $authUser->language_id, $translations);
 
                 return $treatmentPlan;
             });
@@ -183,15 +203,15 @@ class TreatmentPlanController extends Controller
      */
     public function store(Request $request)
     {
-        $name = $request->get('name');
-        $description = $request->get('description');
-        $patientId = $request->get('patient_id');
-        $therapistId = $request->get('therapist_id');
-        $healthConditionId = $request->get('health_condition_id');
-        $healthConditionGroupId = $request->get('health_condition_group_id');
+        $name = $request->input('name');
+        $description = $request->input('description');
+        $patientId = $request->input('patient_id');
+        $therapistId = $request->input('therapist_id');
+        $healthConditionId = $request->input('health_condition_id');
+        $healthConditionGroupId = $request->input('health_condition_group_id');
 
-        $startDate = date_create_from_format(config('settings.date_format'), $request->get('start_date'))->format('Y-m-d');
-        $endDate = date_create_from_format(config('settings.date_format'), $request->get('end_date'))->format('Y-m-d');
+        $startDate = date_create_from_format(config('settings.date_format'), $request->input('start_date'))->format('Y-m-d');
+        $endDate = date_create_from_format(config('settings.date_format'), $request->input('end_date'))->format('Y-m-d');
 
         // Check if there is any overlap schedule.
         $overlapRecords = TreatmentPlan::where('patient_id', $patientId)
@@ -218,7 +238,7 @@ class TreatmentPlanController extends Controller
             'start_date' => $startDate,
             'end_date' => $endDate,
             'status' => TreatmentPlan::STATUS_PLANNED,
-            'total_of_weeks' => $request->get('total_of_weeks', 1),
+            'total_of_weeks' => $request->input('total_of_weeks', 1),
             'created_by' => $therapistId,
             'health_condition_id' => $healthConditionId,
             'health_condition_group_id' => $healthConditionGroupId,
@@ -228,8 +248,8 @@ class TreatmentPlanController extends Controller
             return ['success' => false, 'message' => 'error_message.treatment_plan_assign_to_patient'];
         }
 
-        $this->updateOrCreateGoals($treatmentPlan->id, $request->get('goals', []));
-        $this->updateOrCreateActivities($treatmentPlan->id, $request->get('activities', []), $therapistId);
+        $this->updateOrCreateGoals($treatmentPlan->id, $request->input('goals', []));
+        $this->updateOrCreateActivities($treatmentPlan->id, $request->input('activities', []), $therapistId);
         $this->notifyPatient($treatmentPlan, TreatmentPlanEvent::ACTION_CREATED);
 
         return ['success' => true, 'message' => 'success_message.treatment_plan_assign_to_patient', 'data' => $treatmentPlan];
@@ -244,13 +264,13 @@ class TreatmentPlanController extends Controller
     public function update(Request $request, $id)
     {
         $user = Auth::user();
-        $patientId = $request->get('patient_id');
-        $description = $request->get('description');
-        $therapistId = $request->get('therapist_id');
-        $startDate = date_create_from_format(config('settings.date_format'), $request->get('start_date'))->format('Y-m-d');
-        $endDate = date_create_from_format(config('settings.date_format'), $request->get('end_date'))->format('Y-m-d');
-        $healthConditionId = $request->get('health_condition_id');
-        $healthConditionGroupId = $request->get('health_condition_group_id');
+        $patientId = $request->input('patient_id');
+        $description = $request->input('description');
+        $therapistId = $request->input('therapist_id');
+        $startDate = date_create_from_format(config('settings.date_format'), $request->input('start_date'))->format('Y-m-d');
+        $endDate = date_create_from_format(config('settings.date_format'), $request->input('end_date'))->format('Y-m-d');
+        $healthConditionId = $request->input('health_condition_id');
+        $healthConditionGroupId = $request->input('health_condition_group_id');
 
         // Check if there is any overlap schedule.
         $overlapRecords = TreatmentPlan::where('patient_id', $patientId)
@@ -274,17 +294,17 @@ class TreatmentPlanController extends Controller
         $treatmentPlan = TreatmentPlan::find($id);
         $previousEndDate = $treatmentPlan->end_date;
         $treatmentPlan->update([
-            'name' => $request->get('name'),
+            'name' => $request->input('name'),
             'description' => $description,
             'start_date' => $startDate,
             'end_date' => $endDate,
-            'total_of_weeks' => $request->get('total_of_weeks', 1),
+            'total_of_weeks' => $request->input('total_of_weeks', 1),
             'health_condition_id' => $healthConditionId,
             'health_condition_group_id' => $healthConditionGroupId,
         ]);
 
-        $this->updateOrCreateActivities($id, $request->get('activities', []), $therapistId);
-        $this->updateOrCreateGoals($id, $request->get('goals', []));
+        $this->updateOrCreateActivities($id, $request->input('activities', []), $therapistId);
+        $this->updateOrCreateGoals($id, $request->input('goals', []));
         $this->notifyPatient($treatmentPlan, TreatmentPlanEvent::ACTION_UPDATED, $previousEndDate);
 
         return ['success' => true, 'message' => 'success_message.treatment_plan_update'];
@@ -571,43 +591,37 @@ class TreatmentPlanController extends Controller
     }
 
     /**
-     * @OA\Get(
-     *     path="/api/treatment-plan/get-treatment-plan-detail",
-     *     tags={"Treatment plan"},
-     *     summary="Get treatment plan detail",
-     *     operationId="getTreatmentPlanDetail",
-     *     @OA\Parameter(
-     *         name="id",
-     *         in="query",
-     *         description="Treatment plan id",
-     *         required=true,
-     *         @OA\Schema(
-     *             type="integer"
-     *         )
-     *     ),
-     *     @OA\Response(
-     *         response="200",
-     *         description="successful operation"
-     *     ),
-     *     @OA\Response(response=400, description="Bad request"),
-     *     @OA\Response(response=404, description="Resource Not Found"),
-     *     @OA\Response(response=401, description="Authentication is required"),
-     *     security={
-     *         {
-     *             "oauth2_security": {}
-     *         }
-     *     },
-     * )
-     *
      * @param \Illuminate\Http\Request $request
      *
      * @return array
      */
+    #[OA\Get(
+        path: '/api/treatment-plan/get-treatment-plan-detail',
+        tags: ['Treatment plan'],
+        summary: 'Get treatment plan detail',
+        operationId: 'getTreatmentPlanDetail',
+        security: [['oauth2_security' => []]],
+        parameters: [
+            new OA\Parameter(
+                name: 'id',
+                in: 'query',
+                description: 'Treatment plan id',
+                required: true,
+                schema: new OA\Schema(type: 'integer'),
+            ),
+        ],
+        responses: [
+            new OA\Response(response: '200', description: 'successful operation'),
+            new OA\Response(response: 400, description: 'Bad request'),
+            new OA\Response(response: 404, description: 'Resource Not Found'),
+            new OA\Response(response: 401, description: 'Authentication is required'),
+        ],
+    )]
     public function getActivities(Request $request)
     {
-        if ($request->has('id')) {
+        if ($request->has('treatment_plan_id')) {
             $includedGoals = false;
-            $treatmentPlan = TreatmentPlan::where('id', $request->get('id'))->firstOrFail();
+            $treatmentPlan = TreatmentPlan::where('id', $request->input('treatment_plan_id'))->firstOrFail();
         } else {
             $includedGoals = true;
             // Get on-going treatment plan.
@@ -638,7 +652,7 @@ class TreatmentPlanController extends Controller
      */
     public function getSummary(Request $request)
     {
-        $date = date_create_from_format(config('settings.date_format'), $request->get('today'));
+        $date = date_create_from_format(config('settings.date_format'), $request->input('today'));
         $treatmentPlan = TreatmentPlan::where('patient_id', Auth::id())
             ->where('start_date', '<=', $date->format(config('settings.defaultTimestampFormat')))
             ->where('end_date', '>=', $date->format(config('settings.defaultTimestampFormat')))
@@ -798,8 +812,9 @@ class TreatmentPlanController extends Controller
      * @return string
      * @throws \Mpdf\MpdfException
      */
-    public function export(Request $request, TreatmentPlan $treatmentPlan)
+    public function export(Request $request, $id)
     {
+        $treatmentPlan = TreatmentPlan::findOrFail($id);
         if (Auth::check()) {
             $user = Auth::user();
             $request['lang'] = $user->language_id;
@@ -849,7 +864,7 @@ class TreatmentPlanController extends Controller
      */
     public function getUsedDisease(Request $request)
     {
-        $diseaseId = $request->get('disease_id');
+        $diseaseId = $request->input('disease_id');
         $treatmentPlans = TreatmentPlan::where('disease_id', $diseaseId)->count();
 
         return $treatmentPlans > 0 ? true : false;
@@ -861,7 +876,7 @@ class TreatmentPlanController extends Controller
      */
     public function getUsedHealthCondition(Request $request)
     {
-        $healthConditionId = $request->get('health_condition_id');
+        $healthConditionId = $request->input('health_condition_id');
         $treatmentPlans = TreatmentPlan::where('health_condition_id', $healthConditionId)->count();
 
         return $treatmentPlans > 0 ? true : false;

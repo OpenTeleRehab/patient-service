@@ -10,12 +10,13 @@ use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
+use Laravel\Passport\Contracts\OAuthenticatable;
 use Laravel\Passport\HasApiTokens;
-use Spatie\Activitylog\LogOptions;
+use Spatie\Activitylog\Support\LogOptions;
 use Spatie\Activitylog\Models\Activity as ActivityLog;
-use Spatie\Activitylog\Traits\LogsActivity;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
 
-class User extends Authenticatable
+class User extends Authenticatable implements OAuthenticatable
 {
     use HasApiTokens, HasFactory, Notifiable, SoftDeletes, LogsActivity;
 
@@ -126,14 +127,14 @@ class User extends Authenticatable
     /**
     * Get the options for activity logging.
     *
-    * @return \Spatie\Activitylog\LogOptions
+    * @return \Spatie\Activitylog\Support\LogOptions
     */
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
             ->logAll()
             ->logOnlyDirty()
-            ->dontSubmitEmptyLogs()
+            ->dontLogEmptyChanges()
             ->logExcept(['id', 'created_at', 'updated_at']);
     }
 
@@ -141,9 +142,10 @@ class User extends Authenticatable
     * Modify the activity properties before it is saved.
     *
     * @param \Spatie\Activitylog\Models\Activity $activity
+    * @param string $eventName
     * @return void
     */
-    public function tapActivity(ActivityLog $activity, $eventName)
+    public function beforeActivityLogged(ActivityLog $activity, string $eventName)
     {
         $request = request();
         $authUser = Auth::user();
@@ -167,16 +169,16 @@ class User extends Authenticatable
         }
 
         if ($eventName === 'updated') {
-            $activity->properties = [
+            $activity->attribute_changes = [
                 'old' => ['identity' => $this->identity],
                 'attributes' => ['identity' => $this->identity],
             ];
         } elseif ($eventName === 'deleted') {
-            $activity->properties = [
+            $activity->attribute_changes = [
                 'old' => ['identity' => $this->identity],
             ];
         } else {
-            $activity->properties = [
+            $activity->attribute_changes = [
                 'attributes' => ['identity' => $this->identity],
             ];
         }

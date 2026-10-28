@@ -15,7 +15,7 @@ class AuditLogResource extends JsonResource
      */
     public function toArray($request)
     {
-        $changes = $this->changes;
+        $changes = $this->attribute_changes;
         $beforeChanged = isset($changes['old']) ? $changes['old'] : [];
         $afterChanged = isset($changes['attributes']) ? $changes['attributes'] : [];
         $subjectType = last(explode('\\', $this->subject_type));

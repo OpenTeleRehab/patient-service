@@ -18,10 +18,10 @@ class NotificationController extends Controller
      */
     public function pushNotification(Request $request)
     {
-        $identity = $request->get('identity');
-        $id = $request->get('_id');
-        $rid = $request->get('rid');
-        $title = $request->get('title');
+        $identity = $request->input('identity');
+        $id = $request->input('_id');
+        $rid = $request->input('rid');
+        $title = $request->input('title');
 
         if (preg_match('/^PHC[0-9]/', $identity)) {
             Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))->get(env('THERAPIST_SERVICE_URL') . '/push-notification', $request->all());
@@ -34,7 +34,7 @@ class NotificationController extends Controller
 
             if ($user) {
                 $token = $user->firebase_token;
-                $body = $request->boolean('translatable') ? $translations[$request->get('body')] : $request->get('body');
+                $body = $request->boolean('translatable') ? $translations[$request->input('body')] : $request->input('body');
 
                 return event(new PodcastNotificationEvent($token, $id, $rid, $title, $body));
             }

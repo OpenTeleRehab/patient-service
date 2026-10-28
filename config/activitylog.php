@@ -1,5 +1,9 @@
 <?php
 
+use Spatie\Activitylog\Actions\CleanActivityLogAction;
+use Spatie\Activitylog\Actions\LogActivityAction;
+use Spatie\Activitylog\Models\Activity;
+
 return [
 
     /*
@@ -8,10 +12,10 @@ return [
     'enabled' => env('ACTIVITY_LOGGER_ENABLED', true),
 
     /*
-     * When the clean-command is executed, all recording activities older than
+     * When the clean command is executed, all recorded activities older than
      * the number of days specified here will be deleted.
      */
-    'delete_records_older_than_days' => env('ACTIVITY_LOGGER_AGE', 1),
+    'clean_after_days' => env('ACTIVITY_LOGGER_AGE', 1),
 
     /*
      * If no log name is passed to the activity() helper
@@ -26,27 +30,35 @@ return [
     'default_auth_driver' => null,
 
     /*
-     * If set to true, the subject returns soft deleted models.
+     * If set to true, the subject relationship on activities
+     * will include soft deleted models.
      */
-    'subject_returns_soft_deleted_models' => false,
+    'include_soft_deleted_subjects' => false,
 
     /*
-     * This model will be used to log activity.
-     * It should be implements the Spatie\Activitylog\Contracts\Activity interface
-     * and extend Illuminate\Database\Eloquent\Model.
+     * This model will be used to log activity. It uses the `activity_log` table
+     * on the default database connection.
      */
-    'activity_model' => \Spatie\Activitylog\Models\Activity::class,
+    'activity_model' => Activity::class,
 
     /*
-     * This is the name of the table that will be created by the migration and
-     * used by the Activity model shipped with this package.
+     * These attributes will be excluded from logging for all models.
      */
-    'table_name' => 'activity_log',
+    'default_except_attributes' => [],
 
     /*
-     * This is the database connection that will be used by the migration and
-     * the Activity model shipped with this package. In case it's not set
-     * Laravel database.default will be used instead.
+     * When enabled, activities are buffered in memory and inserted in bulk
+     * after the response has been sent.
      */
-    'database_connection' => env('ACTIVITY_LOGGER_DB_CONNECTION', ''),
+    'buffer' => [
+        'enabled' => env('ACTIVITYLOG_BUFFER_ENABLED', false),
+    ],
+
+    /*
+     * The action classes used to log and clean activities.
+     */
+    'actions' => [
+        'log_activity' => LogActivityAction::class,
+        'clean_log' => CleanActivityLogAction::class,
+    ],
 ];

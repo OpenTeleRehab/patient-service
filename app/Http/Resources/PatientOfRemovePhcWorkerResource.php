@@ -56,7 +56,7 @@ class PatientOfRemovePhcWorkerResource extends JsonResource
     private function isSupplementaryPhcWorker($supplementary_phc_workers, $request)
     {
         $isSupplementaryPhcWorker = false;
-        if (!empty($supplementary_phc_workers) && in_array($request->get('phc_worker_id'), $supplementary_phc_workers)) {
+        if (!empty($supplementary_phc_workers) && in_array($request->input('phc_worker_id'), $supplementary_phc_workers)) {
             $isSupplementaryPhcWorker = true;
         }
 

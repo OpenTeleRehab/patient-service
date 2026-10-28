@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use OpenApi\Attributes as OA;
 use App\Http\Resources\ExternalPatientResource;
 use App\Models\InternationalClassificationDisease;
 use App\Models\User;
@@ -12,73 +13,59 @@ use Illuminate\Support\Facades\Http;
 class ExternalApiController extends Controller
 {
     /**
-     * @OA\Get(
-     *     path="/api/external/patients",
-     *     tags={"External"},
-     *     summary="Patient list",
-     *     operationId="patientList",
-     *     @OA\Parameter(
-     *          name="page",
-     *          in="query",
-     *          description="Current page",
-     *          @OA\Schema(
-     *              type="integer"
-     *          )
-     *      ),
-     *     @OA\Parameter(
-     *         name="page_size",
-     *         in="query",
-     *         description="Limit",
-     *         @OA\Schema(
-     *             type="integer"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="id",
-     *         in="query",
-     *         description="Identifier to search for",
-     *         @OA\Schema(
-     *             type="integer"
-     *         )
-     *     ),
-     *    @OA\Parameter(
-     *        name="name",
-     *        in="query",
-     *        description="Name to search for",
-     *        @OA\Schema(
-     *            type="string"
-     *        )
-     *    ),
-     *     @OA\Parameter(
-     *         name="age",
-     *         in="query",
-     *         description="Age to search for",
-     *         @OA\Schema(
-     *             type="integer"
-     *         )
-     *     ),
-     *     @OA\Response(
-     *         response="200",
-     *         description="successful operation"
-     *     ),
-     *     @OA\Response(response=400, description="Bad request"),
-     *     @OA\Response(response=404, description="Resource Not Found"),
-     *     @OA\Response(response=401, description="Authentication is required"),
-     *     security={
-     *         {
-     *             "oauth2_security": {}
-     *         }
-     *     },
-     * )
-     *
      * @param \Illuminate\Http\Request $request
      *
      * @return array
      */
+    #[OA\Get(
+        path: '/api/external/patients',
+        tags: ['External'],
+        summary: 'Patient list',
+        operationId: 'patientList',
+        security: [['oauth2_security' => []]],
+        parameters: [
+            new OA\Parameter(
+                name: 'page',
+                in: 'query',
+                description: 'Current page',
+                schema: new OA\Schema(type: 'integer'),
+            ),
+            new OA\Parameter(
+                name: 'page_size',
+                in: 'query',
+                description: 'Limit',
+                schema: new OA\Schema(type: 'integer'),
+            ),
+            new OA\Parameter(
+                name: 'id',
+                in: 'query',
+                description: 'Identifier to search for',
+                schema: new OA\Schema(type: 'integer'),
+            ),
+            new OA\Parameter(
+                name: 'name',
+                in: 'query',
+                description: 'Name to search for',
+                schema: new OA\Schema(type: 'string'),
+            ),
+            new OA\Parameter(
+                name: 'age',
+                in: 'query',
+                description: 'Age to search for',
+                schema: new OA\Schema(type: 'integer'),
+            ),
+        ],
+        responses: [
+            new OA\Response(response: '200', description: 'successful operation'),
+            new OA\Response(response: 400, description: 'Bad request'),
+            new OA\Response(response: 404, description: 'Resource Not Found'),
+            new OA\Response(response: 401, description: 'Authentication is required'),
+        ],
+    )]
     public function getPatients(Request $request)
     {
         $data = $request->all();
-        $pageSize = $request->get('pageSize', 10);
+        $pageSize = $request->input('pageSize', 10);
 
         $response = Http::get(env('ADMIN_SERVICE_URL') . '/country');
         $json = $response->json();
@@ -136,37 +123,31 @@ class ExternalApiController extends Controller
     }
 
     /**
-     * @OA\Get(
-     *     path="/api/external/patients/{id}",
-     *     tags={"External"},
-     *     summary="Patient",
-     *     operationId="patient",
-     *     @OA\Parameter(
-     *          name="page",
-     *          in="query",
-     *          description="Current page",
-     *          @OA\Schema(
-     *              type="integer"
-     *          )
-     *      ),
-     *     @OA\Response(
-     *         response="200",
-     *         description="successful operation"
-     *     ),
-     *     @OA\Response(response=400, description="Bad request"),
-     *     @OA\Response(response=404, description="Resource Not Found"),
-     *     @OA\Response(response=401, description="Authentication is required"),
-     *     security={
-     *         {
-     *             "oauth2_security": {}
-     *         }
-     *     },
-     * )
-     *
      * @param int $id
      *
      * @return ExternalPatientResource | JsonResponse
      */
+    #[OA\Get(
+        path: '/api/external/patients/{id}',
+        tags: ['External'],
+        summary: 'Patient',
+        operationId: 'patient',
+        security: [['oauth2_security' => []]],
+        parameters: [
+            new OA\Parameter(
+                name: 'page',
+                in: 'query',
+                description: 'Current page',
+                schema: new OA\Schema(type: 'integer'),
+            ),
+        ],
+        responses: [
+            new OA\Response(response: '200', description: 'successful operation'),
+            new OA\Response(response: 400, description: 'Bad request'),
+            new OA\Response(response: 404, description: 'Resource Not Found'),
+            new OA\Response(response: 401, description: 'Authentication is required'),
+        ],
+    )]
     public function getPatient($id)
     {
         $patient = User::find($id);
