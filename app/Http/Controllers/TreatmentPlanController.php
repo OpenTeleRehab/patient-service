@@ -360,9 +360,11 @@ class TreatmentPlanController extends Controller
                 $goal->delete();
             });;
 
+        // Ratings of removed goals. A goal row's `activity_id` is its goal; comparing its own `id` deleted every
+        // rating whenever the plan was saved.
         Activity::where('treatment_plan_id', $treatmentPlanId)
             ->where('type', Activity::ACTIVITY_TYPE_GOAL)
-            ->whereNotIn('id', $goalIds)
+            ->whereNotIn('activity_id', $goalIds)
             ->get()
             ->each(function ($activity) {
                 $activity->delete();
