@@ -37,31 +37,19 @@
     <tbody>
         @foreach ($messages as $message)
             <tr>
-                <th scope="row" align="left">{{ strpos($message['u']['username'], 'P') !== false ? $patient['name'] : $therapist['name'] }}</th>
+                <th scope="row" align="left">{{ ($message['u']['username'] ?? null) === $patient['username'] ? $patient['name'] : $therapist['name'] }}</th>
                 <td align="left">
-                    @switch($message)
-                        @case($message['msg'] === \App\Models\Message::JITSI_CALL_AUDIO_ENDED || $message['msg'] === \App\Models\Message::JITSI_CALL_VIDEO_ENDED)
-                            {{ $translations[$message['msg']] ?? $message['msg'] }}
-                            @if (isset($message['ts']) && isset($message['editedAt']))
-                                {{ \App\Models\Message::getCallDuration($message['ts'], $message['editedAt']) }}
-                            @endif
-                            @break
-
-                        @case($message['msg'] === \App\Models\Message::JITSI_CALL_AUDIO_MISSED || $message['msg'] === \App\Models\Message::JITSI_CALL_VIDEO_MISSED)
-                            {{ $translations[$message['msg']] ?? $message['msg'] }}
-                            @break
-
-                        @case($message['msg'] === \App\Models\Message::JITSI_CALL_ACCEPTED)
-                            {{ $translations['video_call_accepted'] ?? 'Video Call Accepted' }}
-                            @break
-
-                        @case(@isset($message['file']))
-                            {{ $message['file']['name'] }}
-                            @break
-
-                        @default
-                            {{ $message['msg'] }}
-                    @endswitch
+                    @php($msg = $message['msg'] ?? '')
+                    @if (\App\Models\Message::isCallMessage($msg))
+                        {{ \App\Models\Message::getCallMessageLabel($msg, $translations) }}
+                        @if (in_array($msg, [\App\Models\Message::JITSI_CALL_AUDIO_ENDED, \App\Models\Message::JITSI_CALL_VIDEO_ENDED]) && isset($message['ts'], $message['editedAt']))
+                            {{ \App\Models\Message::getCallDuration($message['ts'], $message['editedAt']) }}
+                        @endif
+                    @elseif (isset($message['file']))
+                        {{ $message['file']['name'] }}
+                    @else
+                        {{ $msg }}
+                    @endif
                 </td>
                 <td align="left">{{ $message['_updatedAt'] ? Carbon\Carbon::parse($message['_updatedAt'])->timezone($timezone)->format(config('settings.datetime_format')) : '' }}</td>
             </tr>

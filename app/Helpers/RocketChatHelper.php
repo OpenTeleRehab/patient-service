@@ -17,6 +17,7 @@ define('ROCKET_CHAT_DELETE_USER_URL', env('ROCKET_CHAT_URL') . '/api/v1/users.de
 define('ROCKET_CHAT_DELETE_MESSAGE_URL', env('ROCKET_CHAT_URL') . '/api/v1/rooms.cleanHistory');
 define('ROCKET_CHAT_CREATE_ROOM_URL', env('ROCKET_CHAT_URL') . '/api/v1/im.create');
 define('ROCKET_CHAT_GET_MESSAGES_URL', env('ROCKET_CHAT_URL') . '/api/v1/im.messages');
+define('ROCKET_CHAT_LIST_DIRECT_ROOMS_URL', env('ROCKET_CHAT_URL') . '/api/v1/im.list');
 define('ROCKET_CHAT_GET_COUNTER_URL', env('ROCKET_CHAT_URL') . '/api/v1/im.counters');
 define('ROCKET_CHAT_GET_ROOM_URL', env('ROCKET_CHAT_URL') . '/api/v1/rooms.info');
 define('ROCKET_CHAT_GET_USER_URL', env('ROCKET_CHAT_URL') . '/api/v1/users.info');
@@ -228,20 +229,69 @@ class RocketChatHelper
         $authToken = $userAuth['authToken'];
         $userId = $userAuth['userId'];
 
-        $response = Http::withHeaders([
-            'X-Auth-Token' => $authToken,
-            'X-User-Id' => $userId
-        ])->asJson()->get(ROCKET_CHAT_GET_MESSAGES_URL, ['roomId' => $chat_room]);
-
-        // Always logout to clear local login token on completion.
-        self::logout($userId, $authToken);
-
-        if ($response->successful()) {
-            $result = $response->json();
-            return $result['messages'];
+        try {
+            return self::getAllPages($authToken, $userId, ROCKET_CHAT_GET_MESSAGES_URL, ['roomId' => $chat_room], 'messages');
+        } finally {
+            // Always logout to clear local login token on completion.
+            self::logout($userId, $authToken);
         }
+    }
 
-        $response->throw();
+    /**
+     * Get all direct message rooms of the user from Rocket.Chat.
+     *
+     * @param \App\Models\User $user
+     *
+     * @return array
+     * @throws \Illuminate\Http\Client\RequestException
+     */
+    public static function getDirectRooms($user)
+    {
+        $userAuth = self::login($user->identity, CryptHelper::decrypt($user->chat_password));
+        $authToken = $userAuth['authToken'];
+        $userId = $userAuth['userId'];
+
+        try {
+            return self::getAllPages($authToken, $userId, ROCKET_CHAT_LIST_DIRECT_ROOMS_URL, [], 'ims');
+        } finally {
+            // Always logout to clear local login token on completion.
+            self::logout($userId, $authToken);
+        }
+    }
+
+    /**
+     * Fetch every page of a paginated Rocket.Chat list endpoint.
+     *
+     * @param string $authToken
+     * @param string $userId
+     * @param string $url
+     * @param array $params
+     * @param string $key
+     *
+     * @return array
+     * @throws \Illuminate\Http\Client\RequestException
+     */
+    private static function getAllPages($authToken, $userId, $url, $params, $key)
+    {
+        $items = [];
+        $offset = 0;
+        $count = 100;
+
+        do {
+            $result = Http::withHeaders([
+                'X-Auth-Token' => $authToken,
+                'X-User-Id' => $userId,
+            ])->asJson()->get($url, array_merge($params, ['offset' => $offset, 'count' => $count]))
+                ->throw()
+                ->json();
+
+            $page = $result[$key] ?? [];
+            $items = array_merge($items, $page);
+            $offset += count($page);
+            $total = $result['total'] ?? $offset;
+        } while (!empty($page) && $offset < $total);
+
+        return $items;
     }
 
     /**

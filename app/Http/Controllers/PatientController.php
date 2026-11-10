@@ -25,6 +25,7 @@ use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Carbon\Carbon;
 use Mpdf\Output\Destination;
 use Twilio\Jwt\AccessToken;
@@ -1482,41 +1483,76 @@ class PatientController extends Controller
 
         $zip = new \ZipArchive();
         $fileName = storage_path('app/' . $user->id . '_patient_data.zip');
+        $exportName = $this->sanitizeZipName($user->last_name . $user->first_name) ?: $user->identity;
+        // Put everything in one root folder so extracting doesn't spill files into the current directory.
+        $root = $exportName . '/';
 
-        if ($zip->open($fileName, \ZipArchive::CREATE) === TRUE) {
+        if ($zip->open($fileName, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) === TRUE) {
             $patientProfileExport = new PatientProfileExport($user);
-            $zip->addFromString('profile.pdf', $patientProfileExport->Output('profile.pdf', Destination::STRING_RETURN));
+            $zip->addFromString($root . 'profile.pdf', $patientProfileExport->Output('profile.pdf', Destination::STRING_RETURN));
 
             foreach ($user->treatmentPlans()->get() as $treatmentPlan) {
                 $treatmentPlanExport = new TreatmentPlanExport($treatmentPlan, $request);
                 $zip->addFromString(
-                    $treatmentPlan->name . '_' . $treatmentPlan->start_date->format('Y-m-d') . '.pdf',
+                    $root . $this->sanitizeZipName($treatmentPlan->name . '_' . $treatmentPlan->start_date->format('Y-m-d')) . '.pdf',
                     $treatmentPlanExport->Output('treatment_plan.pdf', Destination::STRING_RETURN)
                 );
             }
 
-            foreach ($user->chat_rooms as $room_id) {
-                $messages = RocketChatHelper::getMessages($user, $room_id);
-                $room_usernames = RocketChatHelper::getRoom($user, $room_id);
-                $patient = RocketChatHelper::getUser($room_usernames['patient_username']);
-                $therapist = RocketChatHelper::getUser($room_usernames['therapist_username']);
+            // Use the rooms from Rocket.Chat: users.chat_rooms can miss rooms (e.g. after a transfer).
+            $patient = RocketChatHelper::getUser($user->identity);
+            foreach (RocketChatHelper::getDirectRooms($user) as $room) {
+                $therapistUsername = collect($room['usernames'] ?? [])->first(fn ($username) => $username !== $user->identity);
+                if (!$therapistUsername) {
+                    continue;
+                }
 
+                $messages = RocketChatHelper::getMessages($user, $room['_id']);
+                $therapist = RocketChatHelper::getUser($therapistUsername);
+
+                $chatName = 'chat-' . strtolower(str_replace(' ', '-', $this->sanitizeZipName($therapist['name'])));
+                if ($zip->locateName($root . $chatName . '.pdf') !== false) {
+                    // Two therapists can share a name; don't overwrite the earlier chat.
+                    $chatName .= '-' . strtolower($therapistUsername);
+                }
+
+                // Attachments of each chat go into a folder named after the chat PDF.
                 foreach ($messages as $message) {
                     if (isset($message['file'])) {
-                        $download_file = file_get_contents(env('ROCKET_CHAT_URL') . '/file-upload/' . $message['file']['_id'] . '/' . $message['file']['_id'] . '?rc_uid=' . env('ROCKET_CHAT_ADMIN_USER_ID') . '&rc_token=' . env('ROCKET_CHAT_ADMIN_AUTH_TOKEN'));
-                        $zip->addFromString($message['file']['name'], $download_file);
+                        $download_file = @file_get_contents(env('ROCKET_CHAT_URL') . '/file-upload/' . $message['file']['_id'] . '/' . $message['file']['_id'] . '?rc_uid=' . env('ROCKET_CHAT_ADMIN_USER_ID') . '&rc_token=' . env('ROCKET_CHAT_ADMIN_AUTH_TOKEN'));
+                        if ($download_file === false) {
+                            Log::warning('Chat export: could not download file ' . $message['file']['_id']);
+                            continue;
+                        }
+
+                        $attachment = $root . $chatName . '/' . $this->sanitizeZipName($message['file']['name']);
+                        if ($zip->locateName($attachment) !== false) {
+                            $attachment = $root . $chatName . '/' . $message['file']['_id'] . '_' . $this->sanitizeZipName($message['file']['name']);
+                        }
+                        $zip->addFromString($attachment, $download_file);
                     }
                 }
 
                 $chatExport = new ChatExport($messages, $patient, $therapist, $timezone);
-                $file = 'chat-' . strtolower(str_replace(' ', '-', $therapist['name'])) . '.pdf';
-                $zip->addFromString($file, $chatExport->Output($file, Destination::STRING_RETURN));
+                $zip->addFromString($root . $chatName . '.pdf', $chatExport->Output($chatName . '.pdf', Destination::STRING_RETURN));
             }
 
             $zip->close();
         }
 
-        return response()->download($fileName, $user->last_name . $user->first_name . '.zip')->deleteFileAfterSend();
+        return response()->download($fileName, $exportName . '.zip')->deleteFileAfterSend();
+    }
+
+    /**
+     * Make a string safe to use as a file/folder name inside a zip.
+     *
+     * @param string|null $name
+     *
+     * @return string
+     */
+    private function sanitizeZipName($name)
+    {
+        return trim(preg_replace('/[\\\\\/:*?"<>|\x00-\x1F]+/u', '_', (string) $name), " ._");
     }
 
     /**
