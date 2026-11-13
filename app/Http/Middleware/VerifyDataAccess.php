@@ -2,7 +2,10 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\Appointment;
+use App\Models\AssistiveTechnology;
 use App\Models\Forwarder;
+use App\Models\TreatmentPlan;
 use App\Models\User;
 use Closure;
 use Illuminate\Http\Request;
@@ -14,6 +17,76 @@ use Symfony\Component\HttpFoundation\Response;
 class VerifyDataAccess
 {
     /**
+     * Route parameters that identify a patient-owned resource, mapped to their model.
+     *
+     * Access to these resources is verified against the patient they belong to. Routes must name their
+     * parameters `{patient_id}`, `{treatment_plan_id}`, `{assistive_technology_id}` or `{appointment_id}`
+     * to be covered by this check. To protect a new resource type, add its parameter and model here.
+     */
+    private const PATIENT_RESOURCE_PARAMS = [
+        'treatment_plan_id' => TreatmentPlan::class,
+        'assistive_technology_id' => AssistiveTechnology::class,
+        'appointment_id' => Appointment::class,
+    ];
+
+    /**
+     * Resolve the patient targeted by the request.
+     *
+     * The patient ID can come from the `patient_id` request value, the `{patient_id}` route parameter, or the
+     * patient that a referenced resource belongs to (route parameter or `treatment_plan_id` request value).
+     * A valid request targets a single patient, so all of these must point to the same patient. Otherwise the
+     * request is rejected, so it can't reach another therapist's patient by also sending the ID of one of the
+     * caller's own patients.
+     *
+     * @param \Illuminate\Http\Request $request
+     * @return int|null|false The patient ID, null if the request targets no patient, or false if a referenced
+     *                        resource does not exist or the IDs point to different patients.
+     */
+    private function getRequestedPatientId(Request $request)
+    {
+        // Patient ID sent as a request value or in the route (e.g. /patient/id/{patient_id}).
+        $patientId = $request->input('patient_id');
+        if (!$this->isSamePatient($patientId, $request->route('patient_id'))) {
+            return false;
+        }
+        $patientId = $patientId ?: $request->route('patient_id');
+
+        // Patient of a referenced resource (e.g. /patient-treatment-plan/{treatment_plan_id}).
+        foreach (self::PATIENT_RESOURCE_PARAMS as $param => $model) {
+            $resourceId = $request->route($param);
+
+            // The treatment plan list and detail endpoints receive the plan ID as a request value (`?treatment_plan_id=`).
+            if (!$resourceId && $param === 'treatment_plan_id') {
+                $resourceId = $request->input('treatment_plan_id');
+            }
+
+            if (!$resourceId) {
+                continue;
+            }
+
+            $resource = $model::where('id', $resourceId)->first(['patient_id']);
+            if (!$resource || !$this->isSamePatient($patientId, $resource->patient_id)) {
+                return false;
+            }
+            $patientId = $patientId ?: $resource->patient_id;
+        }
+
+        return $patientId ? (int)$patientId : null;
+    }
+
+    /**
+     * Check that two patient IDs refer to the same patient. An empty ID matches any patient.
+     *
+     * @param mixed $patientId
+     * @param mixed $otherPatientId
+     * @return bool
+     */
+    private function isSamePatient($patientId, $otherPatientId): bool
+    {
+        return !$patientId || !$otherPatientId || (int)$patientId === (int)$otherPatientId;
+    }
+
+    /**
      * Handle an incoming request.
      *
      * @param \Illuminate\Http\Request $request
@@ -23,10 +96,10 @@ class VerifyDataAccess
     public function handle(Request $request, Closure $next): Response
     {
         $countryHeader = $request->header('Country');
-        $countryId = $request->get('country_id') ?? $request->get('country');
-        $clinicId = $request->get('clinic_id') ?? $request->get('clinic');
-        $therapistId = $request->get('therapist_id') ?? $request->get('therapist');
-        $patientId = $request->get('patient_id');
+        $countryId = $request->input('country_id') ?? $request->input('country');
+        $clinicId = $request->input('clinic_id') ?? $request->input('clinic');
+        $therapistId = $request->input('therapist_id') ?? $request->input('therapist');
+        $patientId = $request->input('patient_id');
         $user = Auth::user();
 
         if ($user->email == env('KEYCLOAK_BACKEND_CLIENT')) {
@@ -75,6 +148,11 @@ class VerifyDataAccess
 
         // Early exit: skip validation if minimal params or backend client
         if ($user && $user->email === env('KEYCLOAK_BACKEND_CLIENT')) {
+            $patientId = $this->getRequestedPatientId($request);
+            if ($patientId === false) {
+                return $deny();
+            }
+
             if ($patientId) {
                 $query = User::withTrashed()->where('id', (int)$patientId);
 

@@ -16,8 +16,8 @@ class RegistrationController extends Controller
      */
     public function sendCode(Request $request)
     {
-        $to = $request->get('to');
-        $hash = $request->get('hash');
+        $to = $request->input('to');
+        $hash = $request->input('hash');
         $patientCount = User::where('phone', $to)
             // Only first time inactive and active can do register.
             ->where(function ($query) {
@@ -32,7 +32,7 @@ class RegistrationController extends Controller
         }
 
         try {
-            SMSHelper::sendCode($to, $hash, $request->get('email'));
+            SMSHelper::sendCode($to, $hash, $request->input('email'));
             return ['success' => true, 'message' => 'success.code_sent'];
         } catch (\Exception $e) {
             Log::error('error.sms_gateway.send', [$e->getMessage()]);
@@ -48,9 +48,9 @@ class RegistrationController extends Controller
     public function verifyCode(Request $request)
     {
         try {
-            $to = $request->get('to');
-            $code = $request->get('code');
-            $isVerified = SMSHelper::verifyCode($to, $code, $request->get('email'));
+            $to = $request->input('to');
+            $code = $request->input('code');
+            $isVerified = SMSHelper::verifyCode($to, $code, $request->input('email'));
             if ($isVerified) {
                 User::where('phone', $to)->update(['otp_code' => $code, 'enabled' => true]);
 

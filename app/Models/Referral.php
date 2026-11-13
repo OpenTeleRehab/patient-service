@@ -10,8 +10,8 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use App\Helpers\UserHelper;
 use Spatie\Activitylog\Models\Activity as ActivityLog;
-use Spatie\Activitylog\Traits\LogsActivity;
-use Spatie\Activitylog\LogOptions;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 class Referral extends Model
 {
@@ -41,14 +41,14 @@ class Referral extends Model
     /**
      * Get the options for activity logging.
      *
-     * @return \Spatie\Activitylog\LogOptions
+     * @return \Spatie\Activitylog\Support\LogOptions
      */
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
             ->logAll()
             ->logOnlyDirty()
-            ->dontSubmitEmptyLogs()
+            ->dontLogEmptyChanges()
             ->logExcept(['id', 'created_at', 'updated_at']);
     }
 
@@ -56,9 +56,10 @@ class Referral extends Model
      * Modify the activity properties before it is saved.
      *
      * @param \Spatie\Activitylog\Models\Activity $activity
+     * @param string $eventName
      * @return void
      */
-    public function tapActivity(ActivityLog $activity)
+    public function beforeActivityLogged(ActivityLog $activity, string $eventName)
     {
         $authUser = Auth::user();
         if ($authUser->therapist_user_id || $authUser->admin_user_id) {

@@ -12,7 +12,7 @@ class FileController extends Controller
      */
     public function download(Request $request)
     {
-        $filePath = storage_path($request->get('path'));
+        $filePath = storage_path($request->input('path'));
         if (file_exists($filePath) && is_file($filePath)) {
             return response()->download($filePath);
         }

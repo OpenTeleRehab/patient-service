@@ -23,6 +23,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot()
     {
+        // Our OAuth clients have integer ids, and issued tokens are bound to them.
+        Passport::$clientUuids = false;
         Passport::enablePasswordGrant();
     }
 }

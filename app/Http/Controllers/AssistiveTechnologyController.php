@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Helpers\TranslationHelper;
+use App\Helpers\UserHelper;
 use App\Http\Resources\AssistiveTechnologyResource;
 use App\Models\Appointment;
 use App\Models\AssistiveTechnology;
@@ -25,11 +27,11 @@ class AssistiveTechnologyController extends Controller
         $authUser = Auth::user();
 
         if ($request->has('patient_id')) {
-            $query->where('patient_id', $request->get('patient_id'));
+            $query->where('patient_id', $request->input('patient_id'));
         }
 
         if ($request->has('filters')) {
-            $filters = $request->get('filters');
+            $filters = $request->input('filters');
             $query->where(function ($query) use ($filters) {
                 foreach ($filters as $filter) {
                     $filterObj = json_decode($filter);
@@ -41,6 +43,15 @@ class AssistiveTechnologyController extends Controller
                     } elseif ($filterObj->columnName === 'follow_up_date') {
                         $followUpDate = date_create_from_format('d/m/Y', $filterObj->value);
                         $query->whereDate($filterObj->columnName, date_format($followUpDate, config('settings.defaultTimestampFormat')));
+                    } elseif ($filterObj->columnName === 'created_by' && $filterObj->value !== '') {
+                        $response = Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))
+                            ->get(env('THERAPIST_SERVICE_URL') . '/therapist/by-name', [
+                                'name' => $filterObj->value,
+                            ]);
+
+                        if ($response->successful()) {
+                            $query->whereIn('therapist_id', $response->json('data', []));
+                        }
                     } else {
                         $query->where($filterObj->columnName, 'like', '%' .  $filterObj->value . '%');
                     }
@@ -49,10 +60,10 @@ class AssistiveTechnologyController extends Controller
         }
 
         if ($request->has('search_value')) {
-            $query->whereIn('assistive_technology_id', $request->get('search_value'));
+            $query->whereIn('assistive_technology_id', $request->input('search_value'));
         }
 
-        $assistiveTechnologies = $query->paginate($request->get('page_size'));
+        $assistiveTechnologies = $query->paginate($request->input('page_size'));
 
         $therapistIds = collect($assistiveTechnologies->items())
             ->pluck('therapist_id')
@@ -74,9 +85,13 @@ class AssistiveTechnologyController extends Controller
 
         $therapistUsers = collect($therapistUsersRes->json('data', []))->keyBy('id');
 
-        $assistiveTechnologies->transform(function ($ass) use ($therapistUsers) {
-            $therapist = $therapistUsers[$ass->therapist_id];
-            $ass->created_by = $therapist ? ($therapist['first_name'] . ' ' . $therapist['last_name']) : null;
+        $translations = TranslationHelper::getTranslations($authUser->language_id);
+
+        $assistiveTechnologies->transform(function ($ass) use ($therapistUsers, $authUser, $translations) {
+            $therapist = $therapistUsers->get($ass->therapist_id);
+            $ass->created_by = $therapist
+                ? UserHelper::getFullName($therapist['last_name'] ?? '', $therapist['first_name'] ?? '', $authUser->language_id, $translations)
+                : null;
 
             return $ass;
         });
@@ -100,35 +115,36 @@ class AssistiveTechnologyController extends Controller
      */
     public function store(Request $request)
     {
-        $provisionDate = str_replace('/', '-', $request->get('provisionDate'));
-        $followUpDate = str_replace('/', '-', $request->get('followUpDate'));
-        $appointmentFrom = $request->get('appointmentFrom');
-        $appointmentTo = $request->get('appointmentTo');
+        $provisionDate = str_replace('/', '-', $request->input('provisionDate'));
+        $followUpDate = str_replace('/', '-', $request->input('followUpDate'));
+        $appointmentFrom = $request->input('appointmentFrom');
+        $appointmentTo = $request->input('appointmentTo');
         $appointment = null;
         $user = Auth::user();
 
         if ($followUpDate) {
             // Check if overlap with any appointment.
-            $overlap = $this->validateOverlap($appointmentFrom, $appointmentTo, $request->get('therapistId'), $request->get('patientId'));
+            $overlap = $this->validateOverlap($appointmentFrom, $appointmentTo, $request->input('therapistId'), $request->input('patientId'));
 
             if ($overlap) {
                 return ['success' => false, 'message' => 'error_message.appointment_overlap'];
             }
 
             $appointment = Appointment::create([
-                'patient_id' => $request->get('patientId'),
-                'therapist_id' => $request->get('therapistId'),
+                'patient_id' => $request->input('patientId'),
+                'therapist_id' => $request->input('therapistId'),
                 'therapist_status' => Appointment::STATUS_ACCEPTED,
                 'patient_status' => Appointment::STATUS_INVITED,
                 'start_date' => $appointmentFrom,
                 'end_date' => $appointmentTo,
+                'type' => $request->input('appointmentType'),
             ]);
         }
 
         AssistiveTechnology::create([
-            'assistive_technology_id' => $request->get('assistiveTechnologyId'),
-            'patient_id' => $request->get('patientId'),
-            'therapist_id' => $request->get('therapistId'),
+            'assistive_technology_id' => $request->input('assistiveTechnologyId'),
+            'patient_id' => $request->input('patientId'),
+            'therapist_id' => $request->input('therapistId'),
             'appointment_id' => $appointment ? $appointment->id : null,
             'provision_date' => date('Y-m-d', strtotime($provisionDate)),
             'follow_up_date' => $followUpDate ? date('Y-m-d', strtotime($followUpDate)) : null,
@@ -147,10 +163,10 @@ class AssistiveTechnologyController extends Controller
      */
     public function update(Request $request, $id)
     {
-        $provisionDate = str_replace('/', '-', $request->get('provisionDate'));
-        $followUpDate = str_replace('/', '-', $request->get('followUpDate'));
-        $appointmentFrom = $request->get('appointmentFrom');
-        $appointmentTo = $request->get('appointmentTo');
+        $provisionDate = str_replace('/', '-', $request->input('provisionDate'));
+        $followUpDate = str_replace('/', '-', $request->input('followUpDate'));
+        $appointmentFrom = $request->input('appointmentFrom');
+        $appointmentTo = $request->input('appointmentTo');
         $user = Auth::user();
 
         $assistive = AssistiveTechnology::findOrFail($id);
@@ -161,7 +177,7 @@ class AssistiveTechnologyController extends Controller
 
         if ($assistive->appointment_id) {
             // Check if overlap with any appointment.
-            $overlap = $this->validateOverlap($appointmentFrom, $appointmentTo, $request->get('therapistId'), $request->get('patientId'), $assistive->appointment_id);
+            $overlap = $this->validateOverlap($appointmentFrom, $appointmentTo, $request->input('therapistId'), $request->input('patientId'), $assistive->appointment_id);
 
             if ($overlap) {
                 return ['success' => false, 'message' => 'error_message.appointment_overlap'];
@@ -172,6 +188,7 @@ class AssistiveTechnologyController extends Controller
             $updateField = [
                 'start_date' => $appointmentFrom,
                 'end_date' => $appointmentTo,
+                'type' => $request->input('appointmentType'),
             ];
 
             // Update patient status if appointment date changed.
@@ -180,10 +197,28 @@ class AssistiveTechnologyController extends Controller
             }
 
             $appointment->update($updateField);
+        } elseif ($followUpDate) {
+            // Follow-up appointment added while editing.
+            $overlap = $this->validateOverlap($appointmentFrom, $appointmentTo, $request->input('therapistId'), $request->input('patientId'));
+
+            if ($overlap) {
+                return ['success' => false, 'message' => 'error_message.appointment_overlap'];
+            }
+
+            $appointment = Appointment::create([
+                'patient_id' => $assistive->patient_id,
+                'therapist_id' => $assistive->therapist_id,
+                'therapist_status' => Appointment::STATUS_ACCEPTED,
+                'patient_status' => Appointment::STATUS_INVITED,
+                'start_date' => $appointmentFrom,
+                'end_date' => $appointmentTo,
+                'type' => $request->input('appointmentType'),
+            ]);
+            $assistive->appointment_id = $appointment->id;
         }
 
         $assistive->update([
-            'assistive_technology_id' => $request->get('assistiveTechnologyId'),
+            'assistive_technology_id' => $request->input('assistiveTechnologyId'),
             'provision_date' => date('Y-m-d', strtotime($provisionDate)),
             'follow_up_date' => $followUpDate ? date('Y-m-d', strtotime($followUpDate)) : null,
         ]);
@@ -239,7 +274,7 @@ class AssistiveTechnologyController extends Controller
      */
     public function getUsedAssistiveTechnology(Request $request)
     {
-        $assistiveTechnologyId = $request->get('assistive_technology_id');
+        $assistiveTechnologyId = $request->input('assistive_technology_id');
         $assistiveTechnology = AssistiveTechnology::where('assistive_technology_id', $assistiveTechnologyId)->count();
 
         return $assistiveTechnology > 0;
