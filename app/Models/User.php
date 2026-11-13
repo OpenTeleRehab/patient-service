@@ -93,6 +93,7 @@ class User extends Authenticatable implements OAuthenticatable
         'daily_logins',
         'daily_answers',
         'firebase_token',
+        'voip_token',
         'last_reminder',
         'location',
         'region_id',

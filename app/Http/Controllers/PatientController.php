@@ -6,6 +6,7 @@ use OpenApi\Attributes as OA;
 use App\Exports\ChatExport;
 use App\Exports\PatientProfileExport;
 use App\Exports\TreatmentPlanExport;
+use App\Helpers\CallTokenService;
 use App\Helpers\RocketChatHelper;
 use App\Helpers\TherapistServiceHelper;
 use App\Helpers\TranslationHelper;
@@ -32,8 +33,6 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Carbon\Carbon;
 use Mpdf\Output\Destination;
-use Twilio\Jwt\AccessToken;
-use Twilio\Jwt\Grants\VideoGrant;
 use App\Helpers\CryptHelper;
 use App\Models\Appointment;
 
@@ -1688,33 +1687,9 @@ class PatientController extends Controller
      */
     public function getCallAccessToken(Request $request)
     {
-        $twilioAccountSid = env('TWILIO_ACCOUNT_SID');
-        $twilioApiKey = env('TWILIO_API_KEY');
-        $twilioApiSecret = env('TWILIO_API_KEY_SECRET');
+        $token = app(CallTokenService::class)->create(Auth::user(), $request->room_id);
 
-        $user = Auth::user();
-
-        $identity = $user['identity'];
-        $countryId = $user['country_id'];
-        $name = $user['last_name'] . ' ' . $user['first_name'];
-
-        // Create access token, which we will serialize and send to the client.
-        $token = new AccessToken(
-            $twilioAccountSid,
-            $twilioApiKey,
-            $twilioApiSecret,
-            3600,
-            "$identity###$countryId###$name",
-        );
-
-        // Create Video grant.
-        $videoGrant = new VideoGrant();
-        $videoGrant->setRoom($request->room_id);
-
-        // Add grant to token.
-        $token->addGrant($videoGrant);
-
-        return ['success' => true, 'token' => $token->toJWT()];
+        return ['success' => true, 'token' => $token];
     }
 
     /**
