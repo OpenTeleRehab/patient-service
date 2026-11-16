@@ -37,7 +37,7 @@ class NotificationController extends Controller
 
             if ($user) {
                 $token = $user->firebase_token;
-                $body = $request->boolean('translatable') ? $translations[$request->input('body')] : $request->input('body');
+                $body = $request->input('body');
 
                 // Only fetch translations when needed: it's an extra HTTP call that delays the push (e.g. call pushes).
                 if ($request->boolean('translatable')) {
