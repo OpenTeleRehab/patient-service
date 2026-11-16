@@ -239,18 +239,27 @@ class AuthController extends Controller
      */
     public function createFirebaseToken(Request $request)
     {
+        $request->validate(['voip_token' => 'nullable|string|max:255']);
+
         $user = Auth::user();
 
         $fcmToken = $request->input('firebase_token');
         $deviceId = $request->input('device_id');
+        $voipToken = $request->input('voip_token');
 
         // Update the user's firebase token.
-        $user->update(['firebase_token' => $fcmToken]);
+        $user->update(['firebase_token' => $fcmToken, 'voip_token' => $voipToken]);
 
-        // Remove the FCM token from any user that currently has it to prevent duplicates.
-        User::where('firebase_token', $fcmToken)
-            ->whereNot('id', $user->id)
-            ->update(['firebase_token' => null]);
+        // Remove the tokens from any user that currently has them to prevent duplicates.
+        User::whereNot('id', $user->id)
+            ->where(function ($query) use ($fcmToken, $voipToken) {
+                $query->where('firebase_token', $fcmToken);
+
+                if ($voipToken) {
+                    $query->orWhere('voip_token', $voipToken);
+                }
+            })
+            ->update(['firebase_token' => null, 'voip_token' => null]);
 
         // Delete the existing device tokens with the same FCM token or device ID in the therapist service to prevent duplicates.
         try {
@@ -258,6 +267,7 @@ class AuthController extends Controller
                 ->delete(env('THERAPIST_SERVICE_URL') . '/auth/delete-firebase-token', [
                     'firebase_token' => $fcmToken,
                     'device_id' => $deviceId,
+                    'voip_token' => $voipToken,
                 ]);
         } catch (Exception $e) {
             Log::error('Error deleting existing device tokens', ['error' => $e->getMessage()]);
@@ -274,8 +284,14 @@ class AuthController extends Controller
     public function deleteFirebaseToken(Request $request)
     {
         $fcmToken = $request->input('firebase_token');
+        $voipToken = $request->input('voip_token');
 
-        User::where('firebase_token', $fcmToken)->update(['firebase_token' => null]);
+        // The VoIP token belongs to the same device as the FCM token, so it goes with it.
+        User::where('firebase_token', $fcmToken)->update(['firebase_token' => null, 'voip_token' => null]);
+
+        if ($voipToken) {
+            User::where('voip_token', $voipToken)->update(['firebase_token' => null, 'voip_token' => null]);
+        }
 
         return response()->json(['success' => true]);
     }
