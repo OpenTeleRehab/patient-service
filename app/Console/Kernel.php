@@ -27,7 +27,6 @@ class Kernel extends ConsoleKernel
         $schedule->command('hi:chat-cleanup')->daily()->runInBackground();
         $schedule->command('hi:treatment-cleanup')->daily()->runInBackground();
         $schedule->command('hi:appointment-cleanup')->daily()->runInBackground();
-        $schedule->command('hi:daily-reminder')->everyMinute()->runInBackground();
         $schedule->command('hi:clean-up-exported-files')->daily();
         $schedule->command('hi:update-treatment-plan-status')->daily()->runInBackground();
         $schedule->command('hi:clean-up-old-audit-log')->dailyAt('0:00')->runInBackground();
