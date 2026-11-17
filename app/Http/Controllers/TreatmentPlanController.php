@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers;
 
-use OpenApi\Attributes as OA;
 use App\Events\PodcastCalculatorEvent;
 use App\Events\TreatmentPlanEvent;
 use App\Exports\TreatmentPlanExport;
@@ -24,6 +23,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use OpenApi\Spec as OA;
 
 class TreatmentPlanController extends Controller
 {
@@ -32,12 +32,12 @@ class TreatmentPlanController extends Controller
      *
      * @return array
      */
-    #[OA\Get(
+    #[OA\Operation\Get(
         path: '/api/treatment-plan',
         tags: ['Treatment plan'],
         summary: 'Treatment plan list',
         operationId: 'treatmentPlanList',
-        security: [['oauth2_security' => []]],
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
         parameters: [
             new OA\Parameter(
                 name: 'page_size',
@@ -595,12 +595,12 @@ class TreatmentPlanController extends Controller
      *
      * @return array
      */
-    #[OA\Get(
+    #[OA\Operation\Get(
         path: '/api/treatment-plan/get-treatment-plan-detail',
         tags: ['Treatment plan'],
         summary: 'Get treatment plan detail',
         operationId: 'getTreatmentPlanDetail',
-        security: [['oauth2_security' => []]],
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
         parameters: [
             new OA\Parameter(
                 name: 'id',

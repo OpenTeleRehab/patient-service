@@ -2,9 +2,9 @@
 
 namespace App\Http\Controllers;
 
-use OpenApi\Attributes as OA;
 use App\Models\Setting;
 use Illuminate\Http\Request;
+use OpenApi\Spec as OA;
 
 class SettingController extends Controller
 {
@@ -15,7 +15,7 @@ class SettingController extends Controller
      *
      * @return \Illuminate\Http\Response
      */
-    #[OA\Get(
+    #[OA\Operation\Get(
         path: '/api/app/settings',
         tags: ['Settings'],
         summary: 'Get a setting of application',

@@ -2,13 +2,13 @@
 
 namespace App\Http\Controllers;
 
-use OpenApi\Attributes as OA;
 use App\Http\Resources\ExternalPatientResource;
 use App\Models\InternationalClassificationDisease;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
+use OpenApi\Spec as OA;
 
 class ExternalApiController extends Controller
 {
@@ -17,12 +17,12 @@ class ExternalApiController extends Controller
      *
      * @return array
      */
-    #[OA\Get(
+    #[OA\Operation\Get(
         path: '/api/external/patients',
         tags: ['External'],
         summary: 'Patient list',
         operationId: 'patientList',
-        security: [['oauth2_security' => []]],
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
         parameters: [
             new OA\Parameter(
                 name: 'page',
@@ -127,12 +127,12 @@ class ExternalApiController extends Controller
      *
      * @return ExternalPatientResource | JsonResponse
      */
-    #[OA\Get(
+    #[OA\Operation\Get(
         path: '/api/external/patients/{id}',
         tags: ['External'],
         summary: 'Patient',
         operationId: 'patient',
-        security: [['oauth2_security' => []]],
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
         parameters: [
             new OA\Parameter(
                 name: 'page',
