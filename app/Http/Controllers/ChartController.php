@@ -2,11 +2,11 @@
 
 namespace App\Http\Controllers;
 
-use OpenApi\Attributes as OA;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Http\Request;
+use OpenApi\Spec as OA;
 
 class ChartController extends Controller
 {
@@ -16,12 +16,12 @@ class ChartController extends Controller
     /**
      * @return array
      */
-    #[OA\Get(
+    #[OA\Operation\Get(
         path: '/api/chart/get-data-for-global-admin',
         tags: ['Chart Data'],
         summary: 'Get data for global admin',
         operationId: 'getDataForGlobalAdmin',
-        security: [['oauth2_security' => []]],
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
         responses: [
             new OA\Response(response: '200', description: 'successful operation'),
             new OA\Response(response: 400, description: 'Bad request'),
@@ -149,12 +149,12 @@ class ChartController extends Controller
      *
      * @return array
      */
-    #[OA\Get(
+    #[OA\Operation\Get(
         path: '/api/chart/get-data-for-country-admin',
         tags: ['Chart Data'],
         summary: 'Get data for country admin',
         operationId: 'getDataForCountryAdmin',
-        security: [['oauth2_security' => []]],
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
         parameters: [
             new OA\Parameter(
                 name: 'country_id',
@@ -271,12 +271,12 @@ class ChartController extends Controller
      * @param Request $request
      * @return array
      */
-    #[OA\Get(
+    #[OA\Operation\Get(
         path: '/api/chart/get-data-for-clinic-admin',
         tags: ['Chart Data'],
         summary: 'Get data for clinic admin',
         operationId: 'getDataForClinicAdmin',
-        security: [['oauth2_security' => []]],
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
         parameters: [
             new OA\Parameter(
                 name: 'clinic_id',

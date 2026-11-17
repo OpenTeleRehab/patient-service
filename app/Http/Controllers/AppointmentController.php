@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers;
 
-use OpenApi\Attributes as OA;
 use App\Helpers\TranslationHelper;
 use App\Http\Resources\AppointmentResource;
 use App\Models\Appointment;
@@ -12,6 +11,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Carbon;
+use OpenApi\Spec as OA;
 
 class AppointmentController extends Controller
 {
@@ -20,12 +20,12 @@ class AppointmentController extends Controller
      *
      * @return array
      */
-    #[OA\Get(
+    #[OA\Operation\Get(
         path: '/api/appointment',
         tags: ['Appointment'],
         summary: 'Appointment list',
         operationId: 'appointmentList',
-        security: [['oauth2_security' => []]],
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
         parameters: [
             new OA\Parameter(
                 name: 'date',
@@ -124,12 +124,12 @@ class AppointmentController extends Controller
      *
      * @return array
      */
-    #[OA\Post(
+    #[OA\Operation\Post(
         path: '/api/appointment',
         tags: ['Appointment'],
         summary: 'Create appointment',
         operationId: 'createAppointment',
-        security: [['oauth2_security' => []]],
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
         parameters: [
             new OA\Parameter(
                 name: 'from',
@@ -192,12 +192,12 @@ class AppointmentController extends Controller
      *
      * @return array
      */
-    #[OA\Put(
+    #[OA\Operation\Put(
         path: '/api/appointment/{id}',
         tags: ['Appointment'],
         summary: 'Update appointment',
         operationId: 'updateAppointment',
-        security: [['oauth2_security' => []]],
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
         parameters: [
             new OA\Parameter(
                 name: 'from',
@@ -355,12 +355,12 @@ class AppointmentController extends Controller
      * @return array
      * @throws \Exception
      */
-    #[OA\Delete(
+    #[OA\Operation\Delete(
         path: '/api/appointment/{id}',
         tags: ['Appointment'],
         summary: 'Delete appointment',
         operationId: 'deleteAppointment',
-        security: [['oauth2_security' => []]],
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
         parameters: [
             new OA\Parameter(
                 name: 'id',

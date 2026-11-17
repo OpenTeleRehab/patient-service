@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers;
 
-use OpenApi\Attributes as OA;
 use App\Exports\ChatExport;
 use App\Exports\PatientProfileExport;
 use App\Exports\TreatmentPlanExport;
@@ -35,6 +34,7 @@ use Carbon\Carbon;
 use Mpdf\Output\Destination;
 use App\Helpers\CryptHelper;
 use App\Models\Appointment;
+use OpenApi\Spec as OA;
 
 class PatientController extends Controller
 {
@@ -43,12 +43,12 @@ class PatientController extends Controller
      *
      * @return array
      */
-    #[OA\Get(
+    #[OA\Operation\Get(
         path: '/api/patient',
         tags: ['Patient'],
         summary: 'Patient list',
         operationId: 'patientList',
-        security: [['oauth2_security' => []]],
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
         parameters: [
             new OA\Parameter(
                 name: 'therapist_id',
@@ -396,12 +396,12 @@ class PatientController extends Controller
      * @return array|void
      * @throws \Exception
      */
-    #[OA\Post(
+    #[OA\Operation\Post(
         path: '/api/patient',
         tags: ['Patient'],
         summary: 'Create patient',
         operationId: 'createPatient',
-        security: [['oauth2_security' => []]],
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
         parameters: [
             new OA\Parameter(
                 name: 'therapist_identity',
@@ -471,7 +471,7 @@ class PatientController extends Controller
                 in: 'query',
                 description: 'Secondary therapist ids',
                 required: false,
-                schema: new OA\Schema(type: 'array', items: new OA\Items(type: 'integer')),
+                schema: new OA\Schema(type: 'array', items: new OA\Schema\Items(type: 'integer')),
             ),
         ],
         responses: [
@@ -597,18 +597,18 @@ class PatientController extends Controller
      *
      * @return array
      */
-    #[OA\Put(
+    #[OA\Operation\Put(
         path: '/api/patient/{id}',
         tags: ['Patient'],
         summary: 'Update patient',
         operationId: 'updatePatient',
-        security: [['oauth2_security' => []]],
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
         parameters: [
             new OA\Parameter(
                 name: 'id',
                 in: 'path',
                 description: 'Id',
-                required: false,
+                required: true,
                 schema: new OA\Schema(type: 'integer'),
             ),
             new OA\Parameter(
@@ -665,7 +665,7 @@ class PatientController extends Controller
                 in: 'query',
                 description: 'Secondary therapist ids',
                 required: false,
-                schema: new OA\Schema(type: 'array', items: new OA\Items(type: 'integer')),
+                schema: new OA\Schema(type: 'array', items: new OA\Schema\Items(type: 'integer')),
             ),
         ],
         responses: [
@@ -875,19 +875,19 @@ class PatientController extends Controller
      *
      * @return \Illuminate\Http\Resources\Json\AnonymousResourceCollection
      */
-    #[OA\Get(
+    #[OA\Operation\Get(
         path: '/api/patient/list/by-therapist-ids',
         tags: ['Patient'],
         summary: 'Patient list by therapist ids',
         operationId: 'patientListByTherapistIds',
-        security: [['oauth2_security' => []]],
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
         parameters: [
             new OA\Parameter(
                 name: 'therapist_ids[]',
                 in: 'query',
                 description: 'Therapist ids',
                 required: true,
-                schema: new OA\Schema(type: 'array', items: new OA\Items(type: 'integer')),
+                schema: new OA\Schema(type: 'array', items: new OA\Schema\Items(type: 'integer')),
             ),
         ],
         responses: [
@@ -909,19 +909,19 @@ class PatientController extends Controller
      *
      * @return \Illuminate\Http\Resources\Json\AnonymousResourceCollection
      */
-    #[OA\Get(
+    #[OA\Operation\Get(
         path: '/api/patient/list/by-phc-worker-ids',
         tags: ['Patient'],
         summary: 'Patient list by PHC worker ids',
         operationId: 'patientListByPhcWorkerIds',
-        security: [['oauth2_security' => []]],
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
         parameters: [
             new OA\Parameter(
                 name: 'phc_worker_ids[]',
                 in: 'query',
                 description: 'PHC worker ids',
                 required: true,
-                schema: new OA\Schema(type: 'array', items: new OA\Items(type: 'integer')),
+                schema: new OA\Schema(type: 'array', items: new OA\Schema\Items(type: 'integer')),
             ),
         ],
         responses: [
@@ -1001,12 +1001,12 @@ class PatientController extends Controller
      *
      * @return array
      */
-    #[OA\Get(
+    #[OA\Operation\Get(
         path: '/api/patient/list/by-therapist-id',
         tags: ['Patient'],
         summary: 'Patient list by therapist id',
         operationId: 'patientListByTherapistId',
-        security: [['oauth2_security' => []]],
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
         parameters: [
             new OA\Parameter(
                 name: 'therapist_id',
@@ -1073,12 +1073,12 @@ class PatientController extends Controller
      * @param \App\Models\User $user
      * @return array
      */
-    #[OA\Post(
+    #[OA\Operation\Post(
         path: '/api/patient/activateDeactivateAccount/{user}',
         tags: ['Patient'],
         summary: 'Activate deactivate patient account',
         operationId: 'patientActivateDeactivateAccount',
-        security: [['oauth2_security' => []]],
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
         parameters: [
             new OA\Parameter(
                 name: 'user',
@@ -1118,12 +1118,12 @@ class PatientController extends Controller
      * @return array
      * @throws \Exception
      */
-    #[OA\Post(
+    #[OA\Operation\Post(
         path: '/api/patient/deleteAccount/{user}',
         tags: ['Patient'],
         summary: 'Delete user account',
         operationId: 'deleteUserAccount',
-        security: [['oauth2_security' => []]],
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
         parameters: [
             new OA\Parameter(
                 name: 'user',
