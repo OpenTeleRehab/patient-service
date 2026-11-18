@@ -291,7 +291,7 @@ class AssistiveTechnologyController extends Controller
      */
     private function validateOverlap($startDate, $endDate, $therapistId, $patientId, $appointmentId = null)
     {
-        $overlap = Appointment::where(function ($query) use ($therapistId, $patientId) {
+        $overlap = Appointment::active()->where(function ($query) use ($therapistId, $patientId) {
             $query->where('therapist_id', $therapistId)
                 ->orWhere('patient_id', $patientId);
         })->where(function ($query) use ($startDate, $endDate) {
