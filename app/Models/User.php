@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Helpers\RocketChatHelper;
+use App\Jobs\SendAccountDisabledPush;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\SoftDeletes;
@@ -209,6 +210,17 @@ class User extends Authenticatable implements OAuthenticatable
                 ]);
             } catch (\Exception $e) {
                 Log::error($e->getMessage());
+            }
+
+            if ($user->firebase_token && $user->wasChanged('enabled') && !$user->enabled) {
+                SendAccountDisabledPush::dispatch($user->firebase_token);
+            }
+        });
+
+        // After the delete, not before: the app checks this push by logging in again, which must already be refused
+        self::deleted(function ($user) {
+            if ($user->firebase_token) {
+                SendAccountDisabledPush::dispatch($user->firebase_token);
             }
         });
 
