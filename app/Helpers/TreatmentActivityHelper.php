@@ -179,6 +179,11 @@ class TreatmentActivityHelper
             $previousActivity = clone $activity;
         }
 
+        // A day's goals are only added once the next day's first row is in, and a rating keeps its row's position even
+        // when an activity is added to that day later, so put each day back in order with its goals last.
+        usort($result, fn($a, $b) => [$a['week'], $a['day'], $a['type'] === Activity::ACTIVITY_TYPE_GOAL]
+            <=> [$b['week'], $b['day'], $b['type'] === Activity::ACTIVITY_TYPE_GOAL]);
+
         return [
             'activities' => $result,
             'previewData' => [
