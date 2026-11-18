@@ -788,7 +788,7 @@ class TreatmentPlanController extends Controller
     /**
      * @param \Illuminate\Http\Request $request
      *
-     * @return string
+     * @return \Illuminate\Http\Response
      * @throws \Mpdf\MpdfException
      */
     public function exportOnGoing(Request $request)
@@ -802,14 +802,14 @@ class TreatmentPlanController extends Controller
             ->firstOrFail();
 
         $treatmentPlanExport = new TreatmentPlanExport($treatmentPlan, $request, true);
-        return $treatmentPlanExport->outPut();
+        return $treatmentPlanExport->inlineResponse();
     }
 
     /**
      * @param \Illuminate\Http\Request $request
      * @param \App\Models\TreatmentPlan $treatmentPlan
      *
-     * @return string
+     * @return \Illuminate\Http\Response
      * @throws \Mpdf\MpdfException
      */
     public function export(Request $request, $id)
@@ -821,7 +821,7 @@ class TreatmentPlanController extends Controller
         }
 
         $treatmentPlanExport = new TreatmentPlanExport($treatmentPlan, $request);
-        return $treatmentPlanExport->outPut();
+        return $treatmentPlanExport->inlineResponse();
     }
 
     /**
