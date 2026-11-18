@@ -31,6 +31,9 @@
     .text-danger {
         color: #ff0000;
     }
+    .activity-result {
+        margin-top: 5px;
+    }
 </style>
 
 <img width="190" src="http://localhost/images/logo-horizontal.svg" alt="Logo">
@@ -188,7 +191,7 @@
 
                     @if($activity && $activity['type'] === \App\Models\Activity::ACTIVITY_TYPE_MATERIAL)
                         @if($activity['file'] && $activity['file']['fileGroupType'] == 'common.type.image')
-                            <img width="390" alt="" src="{{ config('app.admin_api_url') . '/file/' . $file['id'] . $activity['file']['id'] }}">
+                            <img width="390" alt="" src="{{ config('app.admin_api_url') . '/file/' . $activity['file']['id'] }}">
                         @elseif($activity['file'])
                             <span>{{ $translations['activity.file_attachment'] ?? 'File attachment' }}: <i>{{ $activity['title'] }}_{{ $activity['file']['fileName'] }}</i></span>
                         @endif
@@ -243,6 +246,26 @@
 
                     @if($activity && $activity['type'] === \App\Models\Activity::ACTIVITY_TYPE_GOAL)
                         <div>{{ $translations['activity.goal.' . $activity['frequency']] ?? '' }}</div>
+                    @endif
+
+                    @if(!empty($activity['completed']))
+                        <div class="activity-result">
+                            <div>
+                                <b>{{ $translations['activity.completed'] ?? 'Completed' }}</b>
+                                @if(!empty($activity['submitted_date']))
+                                    ({{ $activity['submitted_date']->format(config('settings.date_format')) }})
+                                @endif
+                            </div>
+                            @if(isset($activity['pain_level']))
+                                <div>{{ $translations['activity.pain_level.question'] ?? 'How did it feel?' }}: {{ $activity['pain_level'] }}</div>
+                            @endif
+                            @if(isset($activity['completed_sets']) || isset($activity['completed_reps']))
+                                <div>{{ $translations['activity.sets_reps.completed_label'] ?? 'I completed' }}: {{ str_replace(['${sets}', '${reps}'], [$activity['completed_sets'] ?? 0, $activity['completed_reps'] ?? 0], $translations['activity.number_of_sets_and_reps'] ?? '${sets} sets - ${reps} reps') }}</div>
+                            @endif
+                            @if(isset($activity['satisfaction']))
+                                <div>{{ $translations['activity.goal.satisfaction'] ?? 'Satisfaction' }}: {{ $activity['satisfaction'] }}</div>
+                            @endif
+                        </div>
                     @endif
                 </div>
             @endforeach
