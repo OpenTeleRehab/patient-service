@@ -54,6 +54,20 @@ class Appointment extends Model
     ];
 
     /**
+     * Exclude appointments that either participant has cancelled or rejected.
+     *
+     * @param \Illuminate\Database\Eloquent\Builder $query
+     * @return \Illuminate\Database\Eloquent\Builder
+     */
+    public function scopeActive(Builder $query): Builder
+    {
+        $inactiveStatuses = [self::STATUS_CANCELLED, self::STATUS_REJECTED];
+
+        return $query->whereNotIn('therapist_status', $inactiveStatuses)
+            ->whereNotIn('patient_status', $inactiveStatuses);
+    }
+
+    /**
      * Get the options for activity logging.
      *
      * @return \Spatie\Activitylog\Support\LogOptions

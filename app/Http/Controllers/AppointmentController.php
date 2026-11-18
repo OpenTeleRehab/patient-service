@@ -297,7 +297,7 @@ class AppointmentController extends Controller
      */
     private function validateOverlap($startDate, $endDate, $therapistId, $patientId, $appointmentId = null)
     {
-        $overlap = Appointment::where(function ($query) use ($therapistId, $patientId) {
+        $overlap = Appointment::active()->where(function ($query) use ($therapistId, $patientId) {
             $query->where('therapist_id', $therapistId)
                 ->orWhere('patient_id', $patientId);
         })->where('start_date', '<', $endDate)->where('end_date', '>', $startDate);
@@ -499,7 +499,7 @@ class AppointmentController extends Controller
         $startDate = date_create_from_format('Y-m-d H:i:s', $request->input('start_date'));
         $endDate = date_create_from_format('Y-m-d H:i:s', $request->input('end_date'));
 
-        $overlap = Appointment::whereIn('therapist_id', [$requesterId, $recipientId])
+        $overlap = Appointment::active()->whereIn('therapist_id', [$requesterId, $recipientId])
             ->where('start_date', '<', $endDate)->where('end_date', '>', $startDate);
 
         return ['success' => true, 'data' => $overlap->count()];
