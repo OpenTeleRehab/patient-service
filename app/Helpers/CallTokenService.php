@@ -58,7 +58,8 @@ class CallTokenService
     }
 
     /**
-     * Whether `$rid` is the direct room of these two chat users: Rocket.Chat names it after both ids joined.
+     * Whether `$rid` is the direct room of exactly these two chat users. Rooms from before Rocket.Chat 8 are named
+     * after both ids joined; newer ones have an opaque id, so Rocket.Chat is asked who is in them.
      *
      * @param string|null $rid
      * @param string|null $chatUserId
@@ -72,6 +73,15 @@ class CallTokenService
             return false;
         }
 
-        return $rid === $chatUserId . $otherChatUserId || $rid === $otherChatUserId . $chatUserId;
+        if ($rid === $chatUserId . $otherChatUserId || $rid === $otherChatUserId . $chatUserId) {
+            return true;
+        }
+
+        $roomUserIds = RocketChatHelper::getDirectRoomUserIds($rid);
+        $expectedUserIds = [$chatUserId, $otherChatUserId];
+        sort($roomUserIds);
+        sort($expectedUserIds);
+
+        return $roomUserIds === $expectedUserIds;
     }
 }
