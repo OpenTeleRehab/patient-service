@@ -20,6 +20,7 @@ define('ROCKET_CHAT_GET_MESSAGES_URL', env('ROCKET_CHAT_URL') . '/api/v1/im.mess
 define('ROCKET_CHAT_LIST_DIRECT_ROOMS_URL', env('ROCKET_CHAT_URL') . '/api/v1/im.list');
 define('ROCKET_CHAT_GET_COUNTER_URL', env('ROCKET_CHAT_URL') . '/api/v1/im.counters');
 define('ROCKET_CHAT_GET_ROOM_URL', env('ROCKET_CHAT_URL') . '/api/v1/rooms.info');
+define('ROCKET_CHAT_GET_ADMIN_ROOM_URL', env('ROCKET_CHAT_URL') . '/api/v1/rooms.adminRooms.getRoom');
 define('ROCKET_CHAT_GET_USER_URL', env('ROCKET_CHAT_URL') . '/api/v1/users.info');
 
 class RocketChatHelper
@@ -375,5 +376,31 @@ class RocketChatHelper
         }
 
         $response->throw();
+    }
+
+    /**
+     * The chat user ids of a direct room, looked up as the admin. Used while sending a call's push, so it answers
+     * quickly and never throws: empty when it isn't a direct room or Rocket.Chat can't say.
+     *
+     * @param string $room_id
+     *
+     * @return array
+     */
+    public static function getDirectRoomUserIds($room_id)
+    {
+        try {
+            $response = Http::withHeaders([
+                'X-Auth-Token' => getenv('ROCKET_CHAT_ADMIN_AUTH_TOKEN'),
+                'X-User-Id' => getenv('ROCKET_CHAT_ADMIN_USER_ID'),
+            ])->connectTimeout(1)->timeout(2)->asJson()->get(ROCKET_CHAT_GET_ADMIN_ROOM_URL, ['rid' => $room_id]);
+        } catch (\Throwable $e) {
+            Log::error('Rocket.Chat room lookup failed', ['rid' => $room_id, 'error' => $e->getMessage()]);
+
+            return [];
+        }
+
+        $room = $response->successful() ? $response->json() : null;
+
+        return ($room['t'] ?? null) === 'd' ? ($room['uids'] ?? []) : [];
     }
 }
