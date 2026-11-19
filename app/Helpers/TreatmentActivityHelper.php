@@ -94,8 +94,9 @@ class TreatmentActivityHelper
                 $activityObj = Arr::first($materials, fn($n) => $n['id'] == $activity->activity_id);
             } elseif ($activity->type === Activity::ACTIVITY_TYPE_QUESTIONNAIRE) {
                 $activityObj = Arr::first($questionnaires, fn($n) => $n['id'] == $activity->activity_id);
-            } elseif ($activity->type === Activity::ACTIVITY_TYPE_GOAL && $includedGoals && $activity->completed) {
-                // A goal row is a patient's rating of that day or week; goals still to rate are added by addGoals()
+            } elseif ($activity->type === Activity::ACTIVITY_TYPE_GOAL && $activity->completed) {
+                // A goal row is a patient's rating of that day or week, which the therapist's goal tracking graph needs
+                // too; goals still to rate are only for the patient and are added by addGoals()
                 $goal = $treatmentPlan->goals->firstWhere('id', $activity->activity_id);
                 if ($goal) {
                     $activityObj = [
@@ -211,7 +212,9 @@ class TreatmentActivityHelper
                 ->where('completed', true)
                 ->where('activity_id', $goal->id)
                 ->where('week', $previousActivity->week)
-                ->where('day', $previousActivity->day)
+                // A weekly goal is rated once a week, whichever day that was: the week's last day moves when an
+                // activity is added to a later day
+                ->when($frequency === 'daily', fn ($ratings) => $ratings->where('day', $previousActivity->day))
                 ->count();
             if (!$completed) {
                 $result[] = [
