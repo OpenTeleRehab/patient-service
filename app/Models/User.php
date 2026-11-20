@@ -93,8 +93,6 @@ class User extends Authenticatable implements OAuthenticatable
         'daily_tasks',
         'daily_logins',
         'daily_answers',
-        'firebase_token',
-        'voip_token',
         'last_reminder',
         'location',
         'region_id',
@@ -212,25 +210,51 @@ class User extends Authenticatable implements OAuthenticatable
                 Log::error($e->getMessage());
             }
 
-            if ($user->firebase_token && $user->wasChanged('enabled') && !$user->enabled) {
-                SendAccountDisabledPush::dispatch($user->firebase_token);
+            if ($user->wasChanged('enabled') && !$user->enabled) {
+                $user->sendAccountDisabledPush();
             }
         });
 
         // After the delete, not before: the app checks this push by logging in again, which must already be refused
         self::deleted(function ($user) {
-            if ($user->firebase_token) {
-                SendAccountDisabledPush::dispatch($user->firebase_token);
-            }
+            $user->sendAccountDisabledPush();
+
+            // Its devices are free for whoever signs in on them next; a permanent delete already cascaded them.
+            $user->devices()->delete();
         });
 
         self::deleting(function ($user) {
+            // Loaded now: a permanent delete cascades to the devices before `deleted` can push to them.
+            $user->loadMissing('devices');
+
             try {
                 RocketChatHelper::deleteUser($user->chat_user_id);
             } catch (\Exception $e) {
                 Log::error($e->getMessage());
             }
         });
+    }
+
+    /**
+     * The devices the patient is signed in on, each with its own push tokens.
+     *
+     * @return \Illuminate\Database\Eloquent\Relations\HasMany
+     */
+    public function devices()
+    {
+        return $this->hasMany(Device::class);
+    }
+
+    /**
+     * Tell each of the patient's devices that the account can no longer be used.
+     *
+     * @return void
+     */
+    public function sendAccountDisabledPush(): void
+    {
+        $this->devices->pluck('fcm_token')->filter()->unique()->each(
+            fn ($fcmToken) => SendAccountDisabledPush::dispatch($fcmToken)
+        );
     }
 
     /**

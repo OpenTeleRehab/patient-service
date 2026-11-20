@@ -37,7 +37,7 @@ class PodcastNotificationEvent
     public $body;
 
     /**
-     * iOS PushKit token of the device holding `$token`, if it registered one.
+     * iOS PushKit token of the device holding `$token`, if it registered one: the event is per device.
      *
      * @var string|null
      */

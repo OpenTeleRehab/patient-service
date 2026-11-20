@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Events\LoginEvent;
 use App\Http\Resources\ProfileResource;
+use App\Models\Device;
 use App\Models\Forwarder;
 use App\Models\User;
 use Exception;
@@ -239,58 +240,120 @@ class AuthController extends Controller
      */
     public function createFirebaseToken(Request $request)
     {
-        $request->validate(['voip_token' => 'nullable|string|max:255']);
+        $request->validate([
+            'firebase_token' => 'required|string|max:255',
+            'device_id' => 'nullable|string|max:255',
+            'voip_token' => 'nullable|string|max:255',
+        ]);
 
         $user = Auth::user();
 
         $fcmToken = $request->input('firebase_token');
-        $deviceId = $request->input('device_id');
-        $voipToken = $request->input('voip_token');
+        $deviceId = $request->input('device_id') ?: null;
+        $voipToken = $request->input('voip_token') ?: null;
 
-        // Update the user's firebase token.
-        $user->update(['firebase_token' => $fcmToken, 'voip_token' => $voipToken]);
+        // One record per device: by its id, or by its FCM token when the app couldn't read an id.
+        $device = Device::updateOrCreate(
+            $deviceId ? ['device_id' => $deviceId] : ['fcm_token' => $fcmToken, 'device_id' => null],
+            ['user_id' => $user->id, 'fcm_token' => $fcmToken, 'voip_token' => $voipToken],
+        );
 
-        // Remove the tokens from any user that currently has them to prevent duplicates.
-        User::whereNot('id', $user->id)
-            ->where(function ($query) use ($fcmToken, $voipToken) {
-                $query->where('firebase_token', $fcmToken);
+        // The same token on another record is this device registered before (e.g. before it sent an id),
+        // and another user's record with its VoIP token is this device signed in by someone else.
+        Device::whereKeyNot($device->id)
+            ->where(function ($query) use ($user, $fcmToken, $voipToken) {
+                $query->where('fcm_token', $fcmToken);
 
                 if ($voipToken) {
-                    $query->orWhere('voip_token', $voipToken);
+                    $query->orWhere(fn ($query) => $query->whereNot('user_id', $user->id)->where('voip_token', $voipToken));
                 }
             })
-            ->update(['firebase_token' => null, 'voip_token' => null]);
+            ->delete();
+
+        // A device id can change (e.g. a reinstall) while the PushKit token stays: one device, one VoIP token.
+        if ($voipToken) {
+            Device::whereKeyNot($device->id)
+                ->where('voip_token', $voipToken)
+                ->update(['voip_token' => null]);
+        }
 
         // Delete the existing device tokens with the same FCM token or device ID in the therapist service to prevent duplicates.
         try {
             Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))
                 ->delete(env('THERAPIST_SERVICE_URL') . '/auth/delete-firebase-token', [
                     'firebase_token' => $fcmToken,
-                    'device_id' => $deviceId,
+                    // Never null: the therapist service would match every device without an id.
+                    'device_id' => (string) $deviceId,
                     'voip_token' => $voipToken,
                 ]);
         } catch (Exception $e) {
             Log::error('Error deleting existing device tokens', ['error' => $e->getMessage()]);
         }
 
-        return ['success' => true, 'data' => ['firebase_token' => $request->input('firebase_token')]];
+        $this->deleteDeviceFromOtherPatientService($request, $fcmToken, $deviceId, $voipToken);
+
+        return ['success' => true, 'data' => ['firebase_token' => $fcmToken]];
     }
 
     /**
+     * A patient switching between the main and the VN patient service keeps the device: it must only get the
+     * pushes of the patient signed in on it now, so the other service drops it.
+     *
+     * @param \Illuminate\Http\Request $request
+     * @param string $fcmToken
+     * @param string|null $deviceId
+     * @param string|null $voipToken
+     *
+     * @return void
+     */
+    private function deleteDeviceFromOtherPatientService(Request $request, string $fcmToken, ?string $deviceId, ?string $voipToken): void
+    {
+        // Not set where there is no VN patient service.
+        if (!env('PATIENT_SERVICE_URL')) {
+            return;
+        }
+
+        // Krakend sends a request to this service, the VN one, by the same header.
+        $vnCountry = strtoupper(config('settings.vn_country_iso'));
+        $isVn = strtoupper((string) $request->header('country')) === $vnCountry;
+        $otherCountry = $isVn ? null : $vnCountry;
+
+        try {
+            $response = Http::withToken((string) Forwarder::getAccessToken(Forwarder::PATIENT_SERVICE, $otherCountry))
+                ->withHeaders($otherCountry ? ['country' => $otherCountry] : [])
+                ->delete(env('PATIENT_SERVICE_URL') . '/auth/delete-firebase-token', [
+                    'firebase_token' => $fcmToken,
+                    'device_id' => (string) $deviceId,
+                    'voip_token' => $voipToken,
+                ]);
+
+            if (!$response->successful()) {
+                Log::error('Error deleting the device from the other patient service', ['status' => $response->status()]);
+            }
+        } catch (Exception $e) {
+            Log::error('Error deleting the device from the other patient service', ['error' => $e->getMessage()]);
+        }
+    }
+
+    /**
+     * Called by the therapist service when a device signs in there: it is no longer a patient's.
+     *
      * @param \Illuminate\Http\Request $request
      *
-     * @return array
+     * @return \Illuminate\Http\JsonResponse
      */
     public function deleteFirebaseToken(Request $request)
     {
         $fcmToken = $request->input('firebase_token');
+        $deviceId = $request->input('device_id');
         $voipToken = $request->input('voip_token');
 
-        // The VoIP token belongs to the same device as the FCM token, so it goes with it.
-        User::where('firebase_token', $fcmToken)->update(['firebase_token' => null, 'voip_token' => null]);
-
-        if ($voipToken) {
-            User::where('voip_token', $voipToken)->update(['firebase_token' => null, 'voip_token' => null]);
+        if (filled($fcmToken) || filled($deviceId) || filled($voipToken)) {
+            Device::where(function ($query) use ($fcmToken, $deviceId, $voipToken) {
+                $query->when(filled($fcmToken), fn ($query) => $query->orWhere('fcm_token', $fcmToken))
+                    ->when(filled($deviceId), fn ($query) => $query->orWhere('device_id', $deviceId))
+                    ->when(filled($voipToken), fn ($query) => $query->orWhere('voip_token', $voipToken));
+            })->delete();
         }
 
         return response()->json(['success' => true]);

@@ -326,7 +326,7 @@ class TreatmentPlanController extends Controller
         // The app only shows the ongoing treatment plan, so a change to a finished one has nothing to refresh.
         // Ending an ongoing plan early still does: the app has to drop it.
         $endDate = $previousEndDate && $previousEndDate->gt($treatmentPlan->end_date) ? $previousEndDate : $treatmentPlan->end_date;
-        if (!$patient || !$patient->firebase_token || $endDate->copy()->endOfDay()->isPast()) {
+        if (!$patient || $patient->devices->isEmpty() || $endDate->copy()->endOfDay()->isPast()) {
             return;
         }
 
@@ -345,7 +345,9 @@ class TreatmentPlanController extends Controller
         $title = $translations['treatment_plan.notification.' . $action] ?? $defaults[$action];
         $body = $translations['treatment_plan.notification.body'] ?? 'Open the app to see your latest activities.';
 
-        event(new TreatmentPlanEvent($patient->firebase_token, $title, $body, $treatmentPlan->id, $action));
+        foreach ($patient->devices as $device) {
+            event(new TreatmentPlanEvent($device->fcm_token, $title, $body, $treatmentPlan->id, $action));
+        }
     }
 
     /**

@@ -221,16 +221,12 @@ class Appointment extends Model
             $title .= sprintf(' %s', $participantName);
         }
 
-        if (isset($user['devices'])) {
-            foreach ($user['devices'] as $device) {
-                $fcmToken = $device['fcm_token'];
-                $fcmToken && event(new AppointmentEvent($fcmToken, $title, $appointment->start_date, $appointment->end_date));
-            }
-        }
+        // A patient here or a health worker from the therapist service: both have a token per device.
+        $devices = $user instanceof User ? $user->devices : ($user['devices'] ?? []);
 
-        if (isset($user['firebase_token'])) {
-            $fcmToken = $user['firebase_token'];
-            event(new AppointmentEvent($fcmToken, $title, $appointment->start_date, $appointment->end_date));
+        foreach ($devices as $device) {
+            $fcmToken = $device['fcm_token'];
+            $fcmToken && event(new AppointmentEvent($fcmToken, $title, $appointment));
         }
 
         return true;

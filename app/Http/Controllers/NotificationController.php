@@ -36,7 +36,6 @@ class NotificationController extends Controller
             $user = User::where('identity', $identity)->firstOrFail();
 
             if ($user) {
-                $token = $user->firebase_token;
                 $body = $request->input('body');
 
                 // Only fetch translations when needed: it's an extra HTTP call that delays the push (e.g. call pushes).
@@ -46,7 +45,12 @@ class NotificationController extends Controller
                     $body = $translations[$body] ?? $body;
                 }
 
-                return event(new PodcastNotificationEvent($token, $id, $rid, $title, $body, $user->voip_token, $user, $senderChatUserId));
+                // Every device the patient is signed in on gets it.
+                foreach ($user->devices as $device) {
+                    event(new PodcastNotificationEvent($device->fcm_token, $id, $rid, $title, $body, $device->voip_token, $user, $senderChatUserId));
+                }
+
+                return ['success' => true];
             }
         }
     }
