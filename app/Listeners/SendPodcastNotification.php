@@ -6,8 +6,8 @@ use App\Events\PodcastNotificationEvent;
 use App\Helpers\ApnsService;
 use App\Helpers\CallTokenService;
 use App\Helpers\FirebaseService;
+use App\Models\Device;
 use App\Models\Message;
-use App\Models\User;
 use Exception;
 use Illuminate\Support\Facades\Log;
 
@@ -27,12 +27,9 @@ class SendPodcastNotification
             return;
         }
 
-        if (str_contains(Message::JITSI_CALL_AUDIO_STARTED, $event->body) ||
-            str_contains(Message::JITSI_CALL_VIDEO_STARTED, $event->body) ||
-            str_contains(Message::JITSI_CALL_AUDIO_MISSED, $event->body) ||
-            str_contains(Message::JITSI_CALL_VIDEO_MISSED, $event->body) ||
-            str_contains(Message::JITSI_CALL_ACCEPTED, $event->body)
-        ) {
+        // Every call status goes as data: the app handles it (an ended or busy one takes the call off the system
+        // call screen), and as an alert iOS showed the raw status, also with the app open.
+        if (Message::isCallMessage($event->body)) {
             $message = [
                 'token' => $event->token,
                 'data' => [
@@ -108,7 +105,7 @@ class SendPodcastNotification
         $result = app(ApnsService::class)->sendCall($event->voipToken, $data);
 
         if ($result === ApnsService::RESULT_INVALID_TOKEN) {
-            User::where('voip_token', $event->voipToken)->update(['voip_token' => null]);
+            Device::where('voip_token', $event->voipToken)->update(['voip_token' => null]);
         }
 
         return $result === ApnsService::RESULT_SENT;
