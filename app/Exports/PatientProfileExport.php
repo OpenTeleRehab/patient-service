@@ -2,10 +2,10 @@
 
 namespace App\Exports;
 
+use App\Helpers\PdfHelper;
 use App\Helpers\TranslationHelper;
 use App\Models\User;
 use Illuminate\Contracts\View\View;
-use Mpdf\Mpdf;
 
 class PatientProfileExport
 {
@@ -44,7 +44,7 @@ class PatientProfileExport
      */
     public function outPut($name = '', $dest = '')
     {
-        $mpdf = new Mpdf();
+        $mpdf = PdfHelper::create();
         $mpdf->WriteHTML($this->view());
         return $mpdf->Output($name, $dest);
     }

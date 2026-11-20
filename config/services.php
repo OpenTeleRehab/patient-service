@@ -47,4 +47,11 @@ return [
         'api_key_secret' => env('TWILIO_API_KEY_SECRET'),
     ],
 
+    // Rocket.Chat (the patient data export's chat attachments)
+    'rocket_chat' => [
+        'url' => env('ROCKET_CHAT_URL'),
+        'admin_user_id' => env('ROCKET_CHAT_ADMIN_USER_ID'),
+        'admin_auth_token' => env('ROCKET_CHAT_ADMIN_AUTH_TOKEN'),
+    ],
+
 ];
