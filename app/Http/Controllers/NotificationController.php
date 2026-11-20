@@ -41,7 +41,8 @@ class NotificationController extends Controller
 
                 // Only fetch translations when needed: it's an extra HTTP call that delays the push (e.g. call pushes).
                 if ($request->boolean('translatable')) {
-                    $translations = TranslationHelper::getTranslations($user->language_id);
+                    // The patient's language, not that of the backend user forwarding the push.
+                    $translations = TranslationHelper::getRecipientTranslations($user->language_id);
                     $body = $translations[$body] ?? $body;
                 }
 

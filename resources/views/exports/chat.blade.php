@@ -51,7 +51,8 @@
                         {{ $msg }}
                     @endif
                 </td>
-                <td align="left">{{ $message['_updatedAt'] ? Carbon\Carbon::parse($message['_updatedAt'])->timezone($timezone)->format(config('settings.datetime_format')) : '' }}</td>
+                {{-- When it was sent: _updatedAt moves on every edit (a call's status, a corrected text) --}}
+                <td align="left">{{ !empty($message['ts']) ? Carbon\Carbon::parse($message['ts'])->timezone($timezone)->format(config('settings.datetime_format')) : '' }}</td>
             </tr>
         @endforeach
     </tbody>
