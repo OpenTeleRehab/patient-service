@@ -553,8 +553,14 @@ class TreatmentPlanController extends Controller
     {
         $user = Auth::user();
         $activities = json_decode($request[0], true);
+        $timezone = null;
         foreach ($activities as $activity) {
             $activityObj = Activity::find($activity['id']);
+            // The therapist may have removed the activity from the plan while the completion waited in the app's offline queue.
+            if (!$activityObj) {
+                continue;
+            }
+            $timezone = $activity['timezone'] ?? $timezone;
             $activityObj->update([
                 'completed' => true,
                 'pain_level' => $activity['pain_level'] ?? null,
@@ -562,7 +568,6 @@ class TreatmentPlanController extends Controller
                 'completed_reps' => $activity['reps'] ?? null,
                 'submitted_date' => now(),
             ]);
-            $timezone = $activity['timezone'];
 
             // Calculate completed percent and total pain threshold.
             event(new PodcastCalculatorEvent($activity));
@@ -573,6 +578,9 @@ class TreatmentPlanController extends Controller
             ->whereDate('start_date', '<=', $nowLocal)
             ->whereDate('end_date', '>=', $nowLocal)
             ->first();
+        if (!$ongoingTreatmentPlan) {
+            return ['success' => true];
+        }
         // Update user daily task.
         $submittedActivity = Activity::where('treatment_plan_id', $ongoingTreatmentPlan->id)
             ->where('type', '<>', Activity::ACTIVITY_TYPE_QUESTIONNAIRE)
@@ -686,59 +694,65 @@ class TreatmentPlanController extends Controller
     {
         $user = Auth::user();
         $questionnaireAnswers = json_decode($request[0], true);
+        $timezone = null;
         foreach ($questionnaireAnswers as $questionnaireAnswer) {
             $activityObj = Activity::find($questionnaireAnswer['id']);
+            if (!$activityObj) {
+                continue;
+            }
+            $timezone = $questionnaireAnswer['timezone'] ?? $timezone;
             $access_token = Forwarder::getAccessToken(Forwarder::ADMIN_SERVICE);
             $response = Http::withToken($access_token)->get(env('ADMIN_SERVICE_URL') . '/get-questionnaire-by-id', [
                 'id' => $activityObj->activity_id,
             ]);
             $questionnaire = $response->json('data');
+            // A questionnaire missing from the library (hard deleted) can't be scored, but the patient's answers are still kept.
+            $questions = $questionnaire['questions'] ?? null;
 
-            if ($questionnaire) {
-                $questions = $questionnaire['questions'];
-                foreach ($questionnaireAnswer['answers'] as $key => $answer) {
-                    $question = Arr::first($questions, function ($item) use ($key) {
-                        return $item['id'] === $key;
-                    });
+            foreach ($questionnaireAnswer['answers'] as $key => $answer) {
+                $question = $questions === null ? null : Arr::first($questions, function ($item) use ($key) {
+                    return $item['id'] === $key;
+                });
 
-                    if ($question) {
-                        $score = null;
-                        if ($question['mark_as_countable']) {
-                            $questionAnswers = $question['answers'];
-                            if ($questionAnswers) {
-                                if ($question['type'] === QuestionnaireAnswer::QUESTIONNAIRE_TYPE_CHECKBOX) {
-                                    $selectedAnswers = array_filter($questionAnswers, function ($questionAnswer) use ($answer) {
-                                        return in_array($questionAnswer['id'], $answer);
-                                    });
-                                    $values = array_column($selectedAnswers, 'value');
-                                    $score = array_sum($values);
-                                } else if ($question['type'] === QuestionnaireAnswer::QUESTIONNAIRE_TYPE_MULTIPLE) {
-                                    $selectedAnswer = Arr::first($questionAnswers, function ($item) use ($answer) {
-                                        return $item['id'] === $answer;
-                                    });
-                                    if ($selectedAnswer) {
-                                        $score = $selectedAnswer['value'];
-                                    }
-                                } else if ($question['type'] === QuestionnaireAnswer::QUESTIONNAIRE_TYPE_OPEN_NUMBER) {
-                                    $score = $questionAnswers[0]['value'];
+                if ($question || $questions === null) {
+                    $score = null;
+                    if ($question && $question['mark_as_countable']) {
+                        $questionAnswers = $question['answers'];
+                        if ($questionAnswers) {
+                            if ($question['type'] === QuestionnaireAnswer::QUESTIONNAIRE_TYPE_CHECKBOX) {
+                                $selectedAnswers = array_filter($questionAnswers, function ($questionAnswer) use ($answer) {
+                                    return in_array($questionAnswer['id'], $answer);
+                                });
+                                $values = array_column($selectedAnswers, 'value');
+                                $score = array_sum($values);
+                            } else if ($question['type'] === QuestionnaireAnswer::QUESTIONNAIRE_TYPE_MULTIPLE) {
+                                $selectedAnswer = Arr::first($questionAnswers, function ($item) use ($answer) {
+                                    return $item['id'] === $answer;
+                                });
+                                if ($selectedAnswer) {
+                                    $score = $selectedAnswer['value'];
                                 }
+                            } else if ($question['type'] === QuestionnaireAnswer::QUESTIONNAIRE_TYPE_OPEN_NUMBER) {
+                                $score = $questionAnswers[0]['value'];
                             }
                         }
-                        QuestionnaireAnswer::create([
-                            'activity_id' => $questionnaireAnswer['id'],
-                            'question_id' => $key,
-                            'answer' => serialize($answer),
-                            'score' => $score,
-                        ]);
                     }
+                    QuestionnaireAnswer::create([
+                        'activity_id' => $questionnaireAnswer['id'],
+                        'question_id' => $key,
+                        'answer' => serialize($answer),
+                        'score' => $score,
+                    ]);
                 }
-                $timezone = $questionnaireAnswer['timezone'];
-
-                $activityObj->update([
-                    'completed' => true,
-                    'submitted_date' => now(),
-                ]);
             }
+
+            $activityObj->update([
+                'completed' => true,
+                'submitted_date' => now(),
+            ]);
+
+            // Calculate completed percent and total pain threshold.
+            event(new PodcastCalculatorEvent(['id' => $activityObj->id]));
         }
 
         $nowLocal = Carbon::now($timezone);
@@ -746,6 +760,11 @@ class TreatmentPlanController extends Controller
             ->whereDate('start_date', '<=', $nowLocal)
             ->whereDate('end_date', '>=', $nowLocal)
             ->first();
+
+        if (!$ongoingTreatmentPlan) {
+            return ['success' => true];
+        }
+
         // Update user daily answers completed.
         $submittedQuestionnaire = Activity::where('treatment_plan_id', $ongoingTreatmentPlan->id)
             ->where('type', Activity::ACTIVITY_TYPE_QUESTIONNAIRE)
@@ -774,7 +793,7 @@ class TreatmentPlanController extends Controller
     {
         $goals = json_decode($request[0], true);
         foreach ($goals as $goal) {
-            Activity::firstOrCreate([
+            $activity = Activity::firstOrCreate([
                 'satisfaction' => $goal['satisfaction'],
                 'week' => $goal['week'],
                 'day' => $goal['day'],
@@ -783,6 +802,9 @@ class TreatmentPlanController extends Controller
                 'activity_id' => $goal['goal_id'],
                 'treatment_plan_id' => $goal['treatment_plan_id'],
             ]);
+
+            // Calculate completed percent and total pain threshold.
+            event(new PodcastCalculatorEvent(['id' => $activity->id]));
         }
         return ['success' => true];
     }
