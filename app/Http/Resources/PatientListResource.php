@@ -41,14 +41,14 @@ class PatientListResource extends JsonResource
 
         // Map IDs to titles
         $healthConditionGroups = $treatmentPlans->pluck('health_condition_group_id')
-            ->map(fn($id) => $adminData['groups'][$id]['title'] ?? null)
+            ->map(fn($id) => $adminData['groups'][$id ?? '']['title'] ?? null)
             ->filter()
             ->unique()
             ->values()
             ->all();
 
         $healthConditions = $treatmentPlans->pluck('health_condition_id')
-            ->map(fn($id) => $adminData['conditions'][$id]['title'] ?? null)
+            ->map(fn($id) => $adminData['conditions'][$id ?? '']['title'] ?? null)
             ->filter()
             ->unique()
             ->values()
@@ -75,7 +75,7 @@ class PatientListResource extends JsonResource
             'completed_percent' => $this->completed_percent,
         ];
 
-        if ($request->get('type') !== User::ADMIN_GROUP_GLOBAL_ADMIN) {
+        if ($request->input('type') !== User::ADMIN_GROUP_GLOBAL_ADMIN) {
             $responseData = array_merge($responseData, [
                 'first_name' => $this->first_name,
                 'last_name' => $this->last_name,

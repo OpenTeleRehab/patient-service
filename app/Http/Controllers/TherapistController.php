@@ -74,12 +74,12 @@ class TherapistController extends Controller
     public function getByIds(Request $request)
     {
         // TODO: Remove after parse access token from patient app
-        if ($request->get('ids')) {
+        if ($request->input('ids')) {
             $access_token = Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE);
 
             $response = Http::withToken($access_token)
                 ->get(env('THERAPIST_SERVICE_URL') . '/patient/therapist-by-ids', [
-                    'ids' => $request->get('ids'),
+                    'ids' => $request->input('ids'),
                 ])
                 ->json();
 
@@ -97,12 +97,12 @@ class TherapistController extends Controller
      */
     public function getPhcWorkerByIds(Request $request)
     {
-        if ($request->get('ids')) {
+        if ($request->input('ids')) {
             $access_token = Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE);
 
             $response = Http::withToken($access_token)
                 ->get(env('THERAPIST_SERVICE_URL') . '/patient/phc-worker-by-ids', [
-                    'ids' => $request->get('ids'),
+                    'ids' => $request->input('ids'),
                 ])
                 ->json();
 

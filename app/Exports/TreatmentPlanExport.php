@@ -2,6 +2,7 @@
 
 namespace App\Exports;
 
+use App\Helpers\PdfHelper;
 use App\Helpers\TranslationHelper;
 use App\Helpers\TreatmentActivityHelper;
 use App\Models\Forwarder;
@@ -9,7 +10,7 @@ use App\Models\TreatmentPlan;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
-use Mpdf\Mpdf;
+use Mpdf\Output\Destination;
 
 class TreatmentPlanExport
 {
@@ -86,10 +87,24 @@ class TreatmentPlanExport
      */
     public function outPut($name = '', $dest = '')
     {
-        $mpdf = new Mpdf(['orientation' => 'L']);
+        $mpdf = PdfHelper::create(['orientation' => 'L']);
         $mpdf->setHeader('{PAGENO}');
         $mpdf->useSubstitutions = true;
         $mpdf->WriteHTML($this->view());
         return $mpdf->Output($name, $dest);
+    }
+
+    /**
+     * Returns the PDF as a response, because letting mPDF echo it sends the headers before Laravel's response does.
+     *
+     * @return \Illuminate\Http\Response
+     * @throws \Mpdf\MpdfException
+     */
+    public function inlineResponse()
+    {
+        return response($this->outPut('', Destination::STRING_RETURN), 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'inline; filename="mpdf.pdf"',
+        ]);
     }
 }

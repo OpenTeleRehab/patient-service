@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Helpers\RocketChatHelper;
+use App\Jobs\SendAccountDisabledPush;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\SoftDeletes;
@@ -10,12 +11,13 @@ use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
+use Laravel\Passport\Contracts\OAuthenticatable;
 use Laravel\Passport\HasApiTokens;
-use Spatie\Activitylog\LogOptions;
+use Spatie\Activitylog\Support\LogOptions;
 use Spatie\Activitylog\Models\Activity as ActivityLog;
-use Spatie\Activitylog\Traits\LogsActivity;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
 
-class User extends Authenticatable
+class User extends Authenticatable implements OAuthenticatable
 {
     use HasApiTokens, HasFactory, Notifiable, SoftDeletes, LogsActivity;
 
@@ -91,7 +93,6 @@ class User extends Authenticatable
         'daily_tasks',
         'daily_logins',
         'daily_answers',
-        'firebase_token',
         'last_reminder',
         'location',
         'region_id',
@@ -126,14 +127,14 @@ class User extends Authenticatable
     /**
     * Get the options for activity logging.
     *
-    * @return \Spatie\Activitylog\LogOptions
+    * @return \Spatie\Activitylog\Support\LogOptions
     */
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
             ->logAll()
             ->logOnlyDirty()
-            ->dontSubmitEmptyLogs()
+            ->dontLogEmptyChanges()
             ->logExcept(['id', 'created_at', 'updated_at']);
     }
 
@@ -141,9 +142,10 @@ class User extends Authenticatable
     * Modify the activity properties before it is saved.
     *
     * @param \Spatie\Activitylog\Models\Activity $activity
+    * @param string $eventName
     * @return void
     */
-    public function tapActivity(ActivityLog $activity, $eventName)
+    public function beforeActivityLogged(ActivityLog $activity, string $eventName)
     {
         $request = request();
         $authUser = Auth::user();
@@ -167,16 +169,16 @@ class User extends Authenticatable
         }
 
         if ($eventName === 'updated') {
-            $activity->properties = [
+            $activity->attribute_changes = [
                 'old' => ['identity' => $this->identity],
                 'attributes' => ['identity' => $this->identity],
             ];
         } elseif ($eventName === 'deleted') {
-            $activity->properties = [
+            $activity->attribute_changes = [
                 'old' => ['identity' => $this->identity],
             ];
         } else {
-            $activity->properties = [
+            $activity->attribute_changes = [
                 'attributes' => ['identity' => $this->identity],
             ];
         }
@@ -207,15 +209,52 @@ class User extends Authenticatable
             } catch (\Exception $e) {
                 Log::error($e->getMessage());
             }
+
+            if ($user->wasChanged('enabled') && !$user->enabled) {
+                $user->sendAccountDisabledPush();
+            }
+        });
+
+        // After the delete, not before: the app checks this push by logging in again, which must already be refused
+        self::deleted(function ($user) {
+            $user->sendAccountDisabledPush();
+
+            // Its devices are free for whoever signs in on them next; a permanent delete already cascaded them.
+            $user->devices()->delete();
         });
 
         self::deleting(function ($user) {
+            // Loaded now: a permanent delete cascades to the devices before `deleted` can push to them.
+            $user->loadMissing('devices');
+
             try {
                 RocketChatHelper::deleteUser($user->chat_user_id);
             } catch (\Exception $e) {
                 Log::error($e->getMessage());
             }
         });
+    }
+
+    /**
+     * The devices the patient is signed in on, each with its own push tokens.
+     *
+     * @return \Illuminate\Database\Eloquent\Relations\HasMany
+     */
+    public function devices()
+    {
+        return $this->hasMany(Device::class);
+    }
+
+    /**
+     * Tell each of the patient's devices that the account can no longer be used.
+     *
+     * @return void
+     */
+    public function sendAccountDisabledPush(): void
+    {
+        $this->devices->pluck('fcm_token')->filter()->unique()->each(
+            fn ($fcmToken) => SendAccountDisabledPush::dispatch($fcmToken)
+        );
     }
 
     /**

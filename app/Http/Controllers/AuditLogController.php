@@ -12,39 +12,35 @@ use Illuminate\Support\Facades\Http;
 use App\Models\Forwarder;
 use App\Helpers\UserHelper;
 use Illuminate\Support\Facades\Log;
+use OpenApi\Spec as OA;
 
 class AuditLogController extends Controller
 {
     /**
-     * @OA\Get(
-     *     path="/api/audit-logs",
-     *     tags={"AuditLogs"},
-     *     summary="Lists all audit logs",
-     *     operationId="auditLogList",
-     *     @OA\Response(
-     *         response="200",
-     *         description="successful operation"
-     *     ),
-     *     @OA\Response(response=400, description="Bad request"),
-     *     @OA\Response(response=404, description="Resource Not Found"),
-     *     @OA\Response(response=401, description="Authentication is required"),
-     *     security={
-     *         {
-     *             "oauth2_security": {}
-     *         }
-     *     },
-     * )
-     *
      * @param \Illuminate\Http\Request $request
      *
      * @return array
      */
+    #[OA\Operation\Get(
+        path: '/api/audit-logs',
+        tags: ['AuditLogs'],
+        summary: 'Lists all audit logs',
+        operationId: 'auditLogList',
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
+        responses: [
+            new OA\Response(response: '200', description: 'successful operation'),
+            new OA\Response(response: 400, description: 'Bad request'),
+            new OA\Response(response: 404, description: 'Resource Not Found'),
+            new OA\Response(response: 401, description: 'Authentication is required'),
+        ],
+    )]
     public function index(Request $request)
     {
         $user = Auth::user();
         $data = $request->all();
 
-        $auditLogs = ExtendActivity::latest('created_at');
+        // Read newest-first from the created_at index; a filesort of these wide rows runs out of sort memory.
+        $auditLogs = ExtendActivity::query()->forceIndex('activity_log_created_at_index')->latest('created_at');
 
         if (!empty($data['search_value'])) {
             $searchValue = $data['search_value'];
@@ -84,7 +80,7 @@ class AuditLogController extends Controller
         }
 
         if (!empty($data['filters'])) {
-            $filters = $request->get('filters');
+            $filters = $request->input('filters');
             $auditLogs->where(function ($query) use ($filters) {
                 foreach ($filters as $filter) {
                     $filterObj = json_decode($filter);
@@ -215,9 +211,9 @@ class AuditLogController extends Controller
                         $query->whereDate('created_at', '>=', $startDate)
                             ->whereDate('created_at', '<=', $endDate);
                     } elseif ($filterObj->columnName === 'before_changed') {
-                        $query->whereRaw("JSON_SEARCH(properties->'$.old', 'one', ?) IS NOT NULL", ["%{$filterObj->value}%"]);
+                        $query->whereRaw("JSON_SEARCH(attribute_changes->'$.old', 'one', ?) IS NOT NULL", ["%{$filterObj->value}%"]);
                     } elseif ($filterObj->columnName === 'after_changed') {
-                        $query->whereRaw("JSON_SEARCH(properties->'$.attributes', 'one', ?) IS NOT NULL", ["%{$filterObj->value}%"]);
+                        $query->whereRaw("JSON_SEARCH(attribute_changes->'$.attributes', 'one', ?) IS NOT NULL", ["%{$filterObj->value}%"]);
                     } elseif ($filterObj->columnName === 'subject_type') {
                         $query->whereRaw("SUBSTRING_INDEX(subject_type, '\\\\', -1) LIKE ?", ["%{$filterObj->value}%"]);
                     } else {
@@ -375,20 +371,21 @@ class AuditLogController extends Controller
 
         $mappedAuditLogs = collect($auditLogCollection)->map(function ($log) use ($admins, $countries, $regions, $provinces, $clinics, $phcServices, $therapists, $user) {
             if ($log->log_name === ExtendActivity::ADMIN_SERVICE) {
-                $causer = $admins[$log->causer_id] ?? null;
+                $causer = $admins[$log->causer_id ?? ''] ?? null;
             } elseif ($log->log_name === ExtendActivity::THERAPIST_SERVICE) {
-                $causer = $therapists[$log->causer_id] ?? null;
+                $causer = $therapists[$log->causer_id ?? ''] ?? null;
             } else {
                 $causer = $log->user ?? null;
             }
 
             $regionName = '';
             $causerName = '';
-            $country = $countries[$log->country_id ?? data_get($causer, 'country_id')] ?? null;
-            $region = $regions[$log->region_id ?? data_get($causer, 'region_id')] ?? null;
-            $province = $provinces[$log->province_id ?? data_get($causer, 'province_id')] ?? null;
-            $clinic = $clinics[$log->clinic_id ?? data_get($causer, 'clinic_id')] ?? null;
-            $phcService = $phcServices[$log->phc_service_id ?? data_get($causer, 'phc_service_id')] ?? null;
+            // PHP 8.5 deprecates null array offsets; '' is the key PHP used for null anyway.
+            $country = $countries[$log->country_id ?? data_get($causer, 'country_id') ?? ''] ?? null;
+            $region = $regions[$log->region_id ?? data_get($causer, 'region_id') ?? ''] ?? null;
+            $province = $provinces[$log->province_id ?? data_get($causer, 'province_id') ?? ''] ?? null;
+            $clinic = $clinics[$log->clinic_id ?? data_get($causer, 'clinic_id') ?? ''] ?? null;
+            $phcService = $phcServices[$log->phc_service_id ?? data_get($causer, 'phc_service_id') ?? ''] ?? null;
 
             if (data_get($causer, 'regions')) {
                 $regionName = collect(data_get($causer, 'regions'))->pluck('name')->join(', ');

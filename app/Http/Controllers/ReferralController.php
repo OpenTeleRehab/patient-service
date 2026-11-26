@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Helpers\TranslationHelper;
 use App\Helpers\UserHelper;
 use App\Models\Referral;
 use App\Models\Forwarder;
@@ -36,7 +37,7 @@ class ReferralController extends Controller
         }
 
         if (isset($data['filters'])) {
-            $filters = $request->get('filters');
+            $filters = $request->input('filters');
             $query->where(function ($query) use ($filters) {
                 foreach ($filters as $filter) {
                     $filterObj = json_decode($filter);
@@ -87,14 +88,17 @@ class ReferralController extends Controller
 
         $referralsCollection = collect($referrals->items());
 
-        $mappedReferrals = collect($referralsCollection)->map(function ($referral) use ($phcWorkers, $authUser) {
+        // Fetched once so each name doesn't trigger its own request to admin service.
+        $translations = TranslationHelper::getTranslations($authUser?->language_id);
+
+        $mappedReferrals = collect($referralsCollection)->map(function ($referral) use ($phcWorkers, $authUser, $translations) {
             $phcNames = [];
 
             $leadWorkerId = $referral->patient->phc_worker_id;
             $leadWorker = $phcWorkers[$leadWorkerId] ?? null;
 
             if ($leadWorker) {
-                $phcNames[] = UserHelper::getFullName($leadWorker['last_name'], $leadWorker['first_name'], $authUser?->language_id);
+                $phcNames[] = UserHelper::getFullName($leadWorker['last_name'], $leadWorker['first_name'], $authUser?->language_id, $translations);
             }
 
             $supplementaryWorkerIds = (array) ($referral->patient->supplementary_phc_workers ?? []);
@@ -102,7 +106,7 @@ class ReferralController extends Controller
             $supplementaryPhcWorkerNames = collect($supplementaryWorkerIds)
                 ->map(fn($id) => $phcWorkers[$id] ?? null)
                 ->filter()
-                ->map(fn($worker) => UserHelper::getFullName($worker['last_name'], $worker['first_name'], $authUser?->language_id))
+                ->map(fn($worker) => UserHelper::getFullName($worker['last_name'], $worker['first_name'], $authUser?->language_id, $translations))
                 ->toArray();
 
             $referral->lead_and_supplementary_phc = array_merge($phcNames, $supplementaryPhcWorkerNames);

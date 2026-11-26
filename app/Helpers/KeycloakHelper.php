@@ -21,6 +21,8 @@ class KeycloakHelper
     const GADMIN_ACCESS_TOKEN = 'gadmin_access_token';
     const ADMIN_ACCESS_TOKEN = 'admin_access_token';
     const THERAPIST_ACCESS_TOKEN = 'therapist_access_token';
+    const PATIENT_ACCESS_TOKEN = 'patient_access_token';
+    const VN_PATIENT_ACCESS_TOKEN = 'vn_patient_access_token';
 
     /**
      * @return mixed|null
@@ -94,6 +96,44 @@ class KeycloakHelper
         }
 
         return self::generateKeycloakToken(THERAPIST_KEYCLOAK_TOKEN_URL, env('THERAPIST_KEYCLOAK_BACKEND_SECRET'), self::THERAPIST_ACCESS_TOKEN, $therapistClientId, $therapistUsername, $therapistPassword);
+    }
+
+    /**
+     * A token of the backend user on a patient service: the VN one when `$country` is VN, else the main one.
+     *
+     * @param string|null $country
+     *
+     * @return string|null
+     */
+    public static function getPatientAccessToken(?string $country = null)
+    {
+        $isVn = strtoupper((string) $country) === strtoupper(config('settings.vn_country_iso'));
+        $cacheKey = $isVn ? self::VN_PATIENT_ACCESS_TOKEN : self::PATIENT_ACCESS_TOKEN;
+        $accessToken = Cache::get($cacheKey);
+
+        if ($accessToken) {
+            $tokenArr = explode('.', $accessToken);
+            $tokenObj = json_decode(JWT::urlsafeB64Decode($tokenArr[1] ?? ''), true);
+
+            if (isset($tokenObj['exp']) && Carbon::now()->timestamp < $tokenObj['exp'] - 60) {
+                return $accessToken;
+            }
+        }
+
+        // Krakend sends a request to the VN patient service by its `country` header.
+        $response = Http::withHeaders($isVn ? ['country' => strtoupper(config('settings.vn_country_iso'))] : [])
+            ->post(env('PATIENT_SERVICE_URL') . '/auth/login', [
+                'email' => env('KEYCLOAK_BACKEND_USERNAME'),
+                'pin' => env('PATIENT_BACKEND_PIN'),
+            ]);
+
+        $token = $response->successful() ? $response->json('data.token') : null;
+
+        if ($token) {
+            Cache::forever($cacheKey, $token);
+        }
+
+        return $token;
     }
 
     /**

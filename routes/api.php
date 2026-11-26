@@ -52,7 +52,7 @@ Route::group(['middleware' => ['auth:api', 'user', 'verify.data.access']], funct
     Route::get('/push-notification', [NotificationController::class, 'pushNotification'])->middleware('role:internal,mobile');
 
     // Patients
-    Route::get('patient/id/{id}', [PatientController::class, 'getById'])->middleware('role:internal');
+    Route::get('patient/id/{patient_id}', [PatientController::class, 'getById'])->middleware('role:internal');
     Route::get('patient/list/by-ids', [PatientController::class, 'getByIds'])->middleware('role:internal');
     Route::get('patient/list/global', [PatientController::class, 'getPatientsForGlobalData'])->middleware('role:internal');
     Route::get('patient/list/by-therapist-id', [PatientController::class, 'getByTherapistId'])->middleware('role:internal');
@@ -64,6 +64,7 @@ Route::group(['middleware' => ['auth:api', 'user', 'verify.data.access']], funct
     Route::get('patient/list/for-phc-worker-remove', [PatientController::class, 'getPatientOfRemovePhcWorker'])->middleware('role:internal');
     Route::get('patient/list/data-for-phone-service', [PatientController::class, 'getPatientDataForPhoneService']); // Deprecated from phone service
     Route::get('patient/transfer', [PatientController::class, 'transfer']); // not used
+    Route::get('patient/profile', [PatientController::class, 'getProfile'])->middleware('role:mobile');
     Route::get('patient/profile/export', [PatientController::class, 'export'])->middleware('role:mobile');
     Route::get('patient/get-call-access-token', [PatientController::class, 'getCallAccessToken'])->middleware('role:mobile');
     Route::get('patient/count/by-phone-number', [PatientController::class, 'getPatientByPhone'])->middleware('role:internal');
@@ -72,13 +73,13 @@ Route::group(['middleware' => ['auth:api', 'user', 'verify.data.access']], funct
     Route::post('patient/delete/by-therapist', [PatientController::class, 'deleteByTherapistId'])->middleware('role:internal');
     Route::post('patient/delete/by-phc-worker', [PatientController::class, 'deleteByPhcWorkerId'])->middleware('role:internal');
     Route::post('patient/transfer-to-therapist/{user}', [PatientController::class, 'transferToTherapist'])->middleware('role:internal');
-    Route::post('patient/deleteAccount/{id}', [PatientController::class, 'deleteAccount'])->middleware('role:internal');
+    Route::post('patient/deleteAccount/{patient_id}', [PatientController::class, 'deleteAccount'])->middleware('role:internal');
     Route::post('patient/delete-chat-room/by-id', [PatientController::class, 'deleteChatRoomById'])->middleware('role:internal');
-    Route::post('patient/activateDeactivateAccount/{user}', [PatientController::class, 'activateDeactivateAccount'])->middleware('role:internal');
+    Route::post('patient/activateDeactivateAccount/{patient_id}', [PatientController::class, 'activateDeactivateAccount'])->middleware('role:internal');
     Route::delete('patient/profile/delete', [PatientController::class, 'delete'])->middleware('role:mobile');
     Route::get('patient', [PatientController::class, 'index'])->middleware('role:internal');
     Route::post('patient', [PatientController::class, 'store'])->middleware('role:internal');
-    Route::put('patient/{id}', [PatientController::class, 'update'])->middleware('role:internal,mobile');
+    Route::put('patient/{patient_id}', [PatientController::class, 'update'])->middleware('role:internal,mobile');
     Route::get('patient/list-for-chatroom', [PatientController::class, 'listForChatroom'])->middleware('role:internal');
     Route::get('patient/list-for-phc-worker', [PatientController::class, 'getPhcWorkerPatients'])->middleware('role:internal');
 
@@ -102,31 +103,31 @@ Route::group(['middleware' => ['auth:api', 'user', 'verify.data.access']], funct
     Route::get('treatment-plan/get-treatment-plan', [TreatmentPlanController::class, 'getActivities'])->middleware('role:mobile');
     Route::post('treatment-plan/complete_questionnaire', [TreatmentPlanController::class, 'completeQuestionnaire'])->middleware('role:mobile');
     Route::post('treatment-plan/complete_goal', [TreatmentPlanController::class, 'completeGoal'])->middleware('role:mobile');
-    Route::get('treatment-plan/export/{treatmentPlan}', [TreatmentPlanController::class, 'export'])->middleware('role:internal');
+    Route::get('treatment-plan/export/{treatment_plan_id}', [TreatmentPlanController::class, 'export'])->middleware('role:internal');
     Route::get('treatment-plan/get-used-disease', [TreatmentPlanController::class, 'getUsedDisease'])->middleware('role:internal');
     Route::get('treatment-plan/get-used-health-condition', [TreatmentPlanController::class, 'getUsedHealthCondition'])->middleware('role:internal');
     Route::get('treatment-plan/list/global', [TreatmentPlanController::class, 'getTreatmentPlanForGlobalData'])->middleware('role:internal');
 
     Route::get('patient-treatment-plan/get-treatment-plan-detail', [TreatmentPlanController::class, 'getActivities'])->middleware('role:internal');
-    Route::apiResource('patient-treatment-plan', TreatmentPlanController::class)->middleware('role:internal');
+    Route::apiResource('patient-treatment-plan', TreatmentPlanController::class)->parameters(['patient-treatment-plan' => 'treatment_plan_id'])->middleware('role:internal');
 
     // Appointments
     Route::get('appointment/get-patient-appointments', [AppointmentController::class, 'getPatientAppointments'])->middleware('role:mobile');
     Route::post('appointment/request-appointment', [AppointmentController::class, 'requestAppointment'])->middleware('role:mobile');
     Route::post('appointment/update-patient-status/{appointment}', [AppointmentController::class, 'updatePatientStatus'])->middleware('role:mobile');
-    Route::post('appointment/updateStatus/{appointment}', [AppointmentController::class, 'updateStatus'])->middleware('role:internal');
+    Route::post('appointment/updateStatus/{appointment_id}', [AppointmentController::class, 'updateStatus'])->middleware('role:internal');
     Route::put('appointment/update-as-read', [AppointmentController::class, 'updateAsRead'])->middleware('role:internal');
     Route::get('appointment', [AppointmentController::class, 'index'])->middleware('role:internal');
     Route::post('appointment', [AppointmentController::class, 'store'])->middleware('role:internal');
-    Route::put('appointment/{appointment}', [AppointmentController::class, 'update'])->middleware('role:internal,mobile');
-    Route::delete('appointment/{appointment}', [AppointmentController::class, 'destroy'])->middleware('role:internal,mobile');
+    Route::put('appointment/{appointment_id}', [AppointmentController::class, 'update'])->middleware('role:internal,mobile');
+    Route::delete('appointment/{appointment_id}', [AppointmentController::class, 'destroy'])->middleware('role:internal,mobile');
     Route::get('appointment/count/overlap', [AppointmentController::class, 'countOverlapAppointment'])->middleware('role:internal');
 
     Route::get('treatment-plan/on-going/export', [TreatmentPlanController::class, 'exportOnGoing'])->middleware('role:mobile');
     Route::get('achievement/get-patient-achievements', [PatientController::class, 'getPatientAchievements'])->middleware('role:mobile');
 
     // Assistive technology
-    Route::apiResource('patient-assistive-technologies', AssistiveTechnologyController::class)->middleware('role:internal');
+    Route::apiResource('patient-assistive-technologies', AssistiveTechnologyController::class)->parameters(['patient-assistive-technologies' => 'assistive_technology_id'])->middleware('role:internal');
     Route::get('assistive-technologies/get-at-patient', [AssistiveTechnologyController::class, 'getAssistiveTechnologyProvidedPatients'])->middleware('role:internal');
     Route::get('assistive-technologies/get-used-at', [AssistiveTechnologyController::class, 'getUsedAssistiveTechnology'])->middleware('role:internal');
 

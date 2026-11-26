@@ -8,6 +8,7 @@ use App\Models\Forwarder;
 use App\Models\Goal;
 use App\Models\TreatmentPlan;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Http;
 
@@ -48,7 +49,7 @@ class TreatmentActivityHelper
         if ($exerciseIds->count()) {
             $response = Http::withToken($access_token)->get(env('ADMIN_SERVICE_URL') . '/exercise/list/by-ids', [
                 'exercise_ids' => $exerciseIds->toArray(),
-                'lang' => $request->get('lang')
+                'lang' => $request->input('lang')
             ]);
 
             if (!empty($response) && $response->successful()) {
@@ -59,7 +60,7 @@ class TreatmentActivityHelper
         if ($materialIds->count()) {
             $response = Http::withToken($access_token)->get(env('ADMIN_SERVICE_URL') . '/education-material/list/by-ids', [
                 'material_ids' => $materialIds->toArray(),
-                'lang' => $request->get('lang')
+                'lang' => $request->input('lang')
             ]);
 
             if (!empty($response) && $response->successful()) {
@@ -70,7 +71,7 @@ class TreatmentActivityHelper
         if ($questionnaireIds->count()) {
             $response = Http::withToken($access_token)->get(env('ADMIN_SERVICE_URL') . '/questionnaire/list/by-ids', [
                 'questionnaire_ids' => $questionnaireIds->toArray(),
-                'lang' => $request->get('lang')
+                'lang' => $request->input('lang')
             ]);
 
             if (!empty($response) && $response->successful()) {
@@ -84,46 +85,59 @@ class TreatmentActivityHelper
                 ->modify('+' . ($activity->day - 1) . ' day')
                 ->format(config('settings.defaultTimestampFormat'));
 
+            // Reset for each row: a row matching nothing (a goal row had no branch) used to reuse the previous row's
+            // filter, which array_shift had already emptied, so every rated goal was dropped from the plan.
+            $activityObj = null;
             if ($activity->type === Activity::ACTIVITY_TYPE_EXERCISE) {
-                $activityFilter = array_filter($exercises, fn($n) => $n['id'] == $activity->activity_id);
+                $activityObj = Arr::first($exercises, fn($n) => $n['id'] == $activity->activity_id);
             } elseif ($activity->type === Activity::ACTIVITY_TYPE_MATERIAL) {
-                $activityFilter = array_filter($materials, fn($n) => $n['id'] == $activity->activity_id);
+                $activityObj = Arr::first($materials, fn($n) => $n['id'] == $activity->activity_id);
             } elseif ($activity->type === Activity::ACTIVITY_TYPE_QUESTIONNAIRE) {
-                $activityFilter = array_filter($questionnaires, fn($n) => $n['id'] == $activity->activity_id);
+                $activityObj = Arr::first($questionnaires, fn($n) => $n['id'] == $activity->activity_id);
+            } elseif ($activity->type === Activity::ACTIVITY_TYPE_GOAL && $activity->completed) {
+                // A goal row is a patient's rating of that day or week, which the therapist's goal tracking graph needs
+                // too; goals still to rate are only for the patient and are added by addGoals()
+                $goal = $treatmentPlan->goals->firstWhere('id', $activity->activity_id);
+                if ($goal) {
+                    $activityObj = [
+                        'title' => $goal->title,
+                        'frequency' => $goal->frequency,
+                        'treatment_plan_id' => $activity->treatment_plan_id,
+                    ];
+                }
             }
 
-            if (empty($activityFilter)) {
-                continue;
-            }
+            // A row with nothing to show (a library item gone, a goal row that isn't a rating) still counts for the
+            // day's goals below: skipping it lost the last day's goals when it was the plan's last row.
+            if (!empty($activityObj)) {
+                $activityObj['id'] = $activity->id;
 
-            $activityObj = array_shift($activityFilter);
-            $activityObj['id'] = $activity->id;
+                // Custom Sets/Reps in Treatment.
+                if ($activity->sets !== null) {
+                    $activityObj['sets'] = $activity->sets;
+                }
+                if ($activity->reps !== null) {
+                    $activityObj['reps'] = $activity->reps;
+                }
 
-            // Custom Sets/Reps in Treatment.
-            if ($activity->sets !== null) {
-                $activityObj['sets'] = $activity->sets;
+                $result[] = array_merge([
+                    'date' => $date,
+                    'created_by' => $activity->created_by,
+                    'activity_id' => $activity->activity_id,
+                    'completed' => $activity->completed,
+                    'pain_level' => $activity->pain_level,
+                    'completed_sets' => $activity->completed_sets,
+                    'completed_reps' => $activity->completed_reps,
+                    'satisfaction' => $activity->satisfaction,
+                    'type' => $activity->type,
+                    'submitted_date' => $activity->submitted_date,
+                    'answers' => QuestionnaireAnswerResource::collection($activity->answers),
+                    'week' => $activity->week,
+                    'day' => $activity->day,
+                    'additional_information' => $activity->additional_information,
+                    'score' => $activity->answers->sum('score'),
+                ], $activityObj);
             }
-            if ($activity->reps !== null) {
-                $activityObj['reps'] = $activity->reps;
-            }
-
-            $result[] = array_merge([
-                'date' => $date,
-                'created_by' => $activity->created_by,
-                'activity_id' => $activity->activity_id,
-                'completed' => $activity->completed,
-                'pain_level' => $activity->pain_level,
-                'completed_sets' => $activity->completed_sets,
-                'completed_reps' => $activity->completed_reps,
-                'satisfaction' => $activity->satisfaction,
-                'type' => $activity->type,
-                'submitted_date' => $activity->submitted_date,
-                'answers' => QuestionnaireAnswerResource::collection($activity->answers),
-                'week' => $activity->week,
-                'day' => $activity->day,
-                'additional_information' => $activity->additional_information,
-                'score' => $activity->answers->sum('score'),
-            ], $activityObj);
 
             if ($includedGoals) {
                 $dailyGoals = $treatmentPlan->goals->where('frequency', 'daily')->all();
@@ -166,6 +180,11 @@ class TreatmentActivityHelper
             $previousActivity = clone $activity;
         }
 
+        // A day's goals are only added once the next day's first row is in, and a rating keeps its row's position even
+        // when an activity is added to that day later, so put each day back in order with its goals last.
+        usort($result, fn($a, $b) => [$a['week'], $a['day'], $a['type'] === Activity::ACTIVITY_TYPE_GOAL]
+            <=> [$b['week'], $b['day'], $b['type'] === Activity::ACTIVITY_TYPE_GOAL]);
+
         return [
             'activities' => $result,
             'previewData' => [
@@ -188,10 +207,14 @@ class TreatmentActivityHelper
     private static function addGoals($goals, $activities, $previousActivity, $previousDate, $frequency, &$result)
     {
         foreach ($goals as $goal) {
+            // Only a rating counts: a goal row that isn't completed would otherwise hide that day's goal
             $completed = $activities->where('type', Activity::ACTIVITY_TYPE_GOAL)
+                ->where('completed', true)
                 ->where('activity_id', $goal->id)
                 ->where('week', $previousActivity->week)
-                ->where('day', $previousActivity->day)
+                // A weekly goal is rated once a week, whichever day that was: the week's last day moves when an
+                // activity is added to a later day
+                ->when($frequency === 'daily', fn ($ratings) => $ratings->where('day', $previousActivity->day))
                 ->count();
             if (!$completed) {
                 $result[] = [

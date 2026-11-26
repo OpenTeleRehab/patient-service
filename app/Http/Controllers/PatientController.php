@@ -5,8 +5,12 @@ namespace App\Http\Controllers;
 use App\Exports\ChatExport;
 use App\Exports\PatientProfileExport;
 use App\Exports\TreatmentPlanExport;
+use App\Helpers\CallTokenService;
+use App\Helpers\PatientExportHelper;
 use App\Helpers\RocketChatHelper;
 use App\Helpers\TherapistServiceHelper;
+use App\Helpers\TranslationHelper;
+use App\Helpers\UserHelper;
 use App\Http\Resources\PatientForTherapistRemoveResource;
 use App\Http\Resources\PatientOfRemovePhcWorkerResource;
 use App\Http\Resources\PatientRawDataResource;
@@ -15,7 +19,9 @@ use App\Http\Resources\PatientListResource;
 use App\Http\Resources\PatientResource;
 use App\Http\Resources\UserChatResource;
 use App\Http\Resources\PatientListMobileResource;
+use App\Http\Resources\ProfileResource;
 use App\Models\Activity;
+use App\Models\AssistiveTechnology;
 use App\Models\Forwarder;
 use App\Models\TreatmentPlan;
 use App\Models\User;
@@ -25,57 +31,49 @@ use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Carbon\Carbon;
 use Mpdf\Output\Destination;
-use Twilio\Jwt\AccessToken;
-use Twilio\Jwt\Grants\VideoGrant;
 use App\Helpers\CryptHelper;
 use App\Models\Appointment;
+use OpenApi\Spec as OA;
 
 class PatientController extends Controller
 {
     /**
-     * @OA\Get(
-     *     path="/api/patient",
-     *     tags={"Patient"},
-     *     summary="Patient list",
-     *     operationId="patientList",
-     *     @OA\Parameter(
-     *         name="therapist_id",
-     *         in="query",
-     *         description="Therapist id",
-     *         required=false,
-     *         @OA\Schema(
-     *             type="integer"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="page_size",
-     *         in="query",
-     *         description="Limit",
-     *         required=true,
-     *         @OA\Schema(
-     *             type="integer"
-     *         )
-     *     ),
-     *     @OA\Response(
-     *         response="200",
-     *         description="successful operation"
-     *     ),
-     *     @OA\Response(response=400, description="Bad request"),
-     *     @OA\Response(response=404, description="Resource Not Found"),
-     *     @OA\Response(response=401, description="Authentication is required"),
-     *     security={
-     *         {
-     *             "oauth2_security": {}
-     *         }
-     *     },
-     * )
-     *
      * @param \Illuminate\Http\Request $request
      *
      * @return array
      */
+    #[OA\Operation\Get(
+        path: '/api/patient',
+        tags: ['Patient'],
+        summary: 'Patient list',
+        operationId: 'patientList',
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
+        parameters: [
+            new OA\Parameter(
+                name: 'therapist_id',
+                in: 'query',
+                description: 'Therapist id',
+                required: false,
+                schema: new OA\Schema(type: 'integer'),
+            ),
+            new OA\Parameter(
+                name: 'page_size',
+                in: 'query',
+                description: 'Limit',
+                required: true,
+                schema: new OA\Schema(type: 'integer'),
+            ),
+        ],
+        responses: [
+            new OA\Response(response: '200', description: 'successful operation'),
+            new OA\Response(response: 400, description: 'Bad request'),
+            new OA\Response(response: 404, description: 'Resource Not Found'),
+            new OA\Response(response: 401, description: 'Authentication is required'),
+        ],
+    )]
     public function index(Request $request)
     {
         $data = $request->all();
@@ -100,7 +98,7 @@ class PatientController extends Controller
         }
 
         if (isset($data['search_value'])) {
-            if ($request->get('type') === User::ADMIN_GROUP_GLOBAL_ADMIN) {
+            if ($request->input('type') === User::ADMIN_GROUP_GLOBAL_ADMIN) {
                 $query->where(function ($query) use ($data) {
                     $query->where('identity', 'like', '%' . $data['search_value'] . '%');
                 });
@@ -122,7 +120,7 @@ class PatientController extends Controller
         }
 
         if (isset($data['filters'])) {
-            $filters = $request->get('filters');
+            $filters = $request->input('filters');
             $therapist_id = $data['therapist_id'] ?? '';
             $phcWorkerId = $user->user_type === User::GROUP_PHC_WORKER ? $user->therapist_user_id : '';
             $laguageId = $user->language_id;
@@ -239,6 +237,16 @@ class PatientController extends Controller
                                 $q->whereIn('health_condition_id', $ids);
                             });
                         }
+                    } elseif ($filterObj->columnName === 'referred_by' && $filterObj->value !== '') {
+                        // referred_by is the lead PHC worker's name, which lives in therapist service.
+                        $response = Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))
+                            ->get(env('THERAPIST_SERVICE_URL') . '/phc-workers/by-name', [
+                                'name' => $filterObj->value,
+                            ]);
+
+                        if ($response->successful()) {
+                            $query->whereIn('phc_worker_id', $response->json('data', []));
+                        }
                     } else {
                         $query->where($filterObj->columnName, 'like', '%' .  $filterObj->value . '%');
                     }
@@ -299,9 +307,12 @@ class PatientController extends Controller
             ->get()
             ->keyBy('patient_id');
 
-        $mapped = collect($patientsCollection)->map(function ($patient) use ($phcWorkers, $therapists, $therapistUnreadAppointmentCountByPatient) {
-            $leadPhcWorker = $phcWorkers[$patient->phc_worker_id] ?? null;
-            $leadTherapist = $therapists[$patient->therapist_id] ?? null;
+        // Fetched once so each referred_by name doesn't trigger its own request to admin service.
+        $translations = TranslationHelper::getTranslations($user->language_id);
+
+        $mapped = collect($patientsCollection)->map(function ($patient) use ($phcWorkers, $therapists, $therapistUnreadAppointmentCountByPatient, $user, $translations) {
+            $leadPhcWorker = $phcWorkers[$patient->phc_worker_id ?? ''] ?? null;
+            $leadTherapist = $therapists[$patient->therapist_id ?? ''] ?? null;
             $leadPhcWorkerData = [];
             $leadTherapistData = [];
 
@@ -352,11 +363,9 @@ class PatientController extends Controller
             $patient->lead_and_supplementary_phc_workers = array_merge($leadPhcWorkerData, $supplementaryPhcWorkers);
             $patient->lead_and_supplementary_therapists = array_merge($leadTherapistData, $supplementaryTherapists);
 
-            if (isset($leadPhcWorkerData[0])) {
-                $patient->referred_by =
-                    ($leadPhcWorkerData[0]['first_name'] ?? '') . ' ' .
-                    ($leadPhcWorkerData[0]['last_name'] ?? '');
-            }
+            $patient->referred_by = $leadPhcWorker
+                ? UserHelper::getFullName($leadPhcWorker['last_name'], $leadPhcWorker['first_name'], $user->language_id, $translations)
+                : null;
 
             $patient->unread_appointments_count = $therapistUnreadAppointmentCountByPatient[$patient->id]?->total ?? 0;
 
@@ -385,121 +394,95 @@ class PatientController extends Controller
     }
 
     /**
-     * @OA\Post(
-     *     path="/api/patient",
-     *     tags={"Patient"},
-     *     summary="Create patient",
-     *     operationId="createPatient",
-     *     @OA\Parameter(
-     *         name="therapist_identity",
-     *         in="query",
-     *         description="Therapist identity",
-     *         required=true,
-     *         @OA\Schema(
-     *             type="string"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="phone",
-     *         in="query",
-     *         description="Phone",
-     *         required=true,
-     *         @OA\Schema(
-     *             type="string"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="dial_code",
-     *         in="query",
-     *         description="Dial code",
-     *         required=true,
-     *         @OA\Schema(
-     *             type="string"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="first_name",
-     *         in="query",
-     *         description="First name",
-     *         required=true,
-     *         @OA\Schema(
-     *             type="string"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="last_name",
-     *         in="query",
-     *         description="Last name",
-     *         required=true,
-     *         @OA\Schema(
-     *             type="string"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="gender",
-     *         in="query",
-     *         description="Gender",
-     *         required=true,
-     *         @OA\Schema(
-     *             type="string"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="clinic_identity",
-     *         in="query",
-     *         description="Clinic identity",
-     *         required=true,
-     *         @OA\Schema(
-     *             type="integer"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="date_of_birth",
-     *         in="query",
-     *         description="Date of birth",
-     *         required=true,
-     *         @OA\Schema(
-     *             type="string",
-     *             format="date(dd/mm/yyyy)"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="note",
-     *         in="query",
-     *         description="Note",
-     *         required=true,
-     *         @OA\Schema(
-     *             type="string"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="secondary_therapist[]",
-     *         in="query",
-     *         description="Secondary therapist ids",
-     *         required=false,
-     *         @OA\Schema(
-     *              type="array",
-     *              @OA\Items( type="integer")
-     *         )
-     *     ),
-     *     @OA\Response(
-     *         response="200",
-     *         description="successful operation"
-     *     ),
-     *     @OA\Response(response=400, description="Bad request"),
-     *     @OA\Response(response=404, description="Resource Not Found"),
-     *     @OA\Response(response=401, description="Authentication is required"),
-     *     security={
-     *         {
-     *             "oauth2_security": {}
-     *         }
-     *     },
-     * )
-     *
      * @param Request $request
      * @return array|void
      * @throws \Exception
      */
+    #[OA\Operation\Post(
+        path: '/api/patient',
+        tags: ['Patient'],
+        summary: 'Create patient',
+        operationId: 'createPatient',
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
+        parameters: [
+            new OA\Parameter(
+                name: 'therapist_identity',
+                in: 'query',
+                description: 'Therapist identity',
+                required: true,
+                schema: new OA\Schema(type: 'string'),
+            ),
+            new OA\Parameter(
+                name: 'phone',
+                in: 'query',
+                description: 'Phone',
+                required: true,
+                schema: new OA\Schema(type: 'string'),
+            ),
+            new OA\Parameter(
+                name: 'dial_code',
+                in: 'query',
+                description: 'Dial code',
+                required: true,
+                schema: new OA\Schema(type: 'string'),
+            ),
+            new OA\Parameter(
+                name: 'first_name',
+                in: 'query',
+                description: 'First name',
+                required: true,
+                schema: new OA\Schema(type: 'string'),
+            ),
+            new OA\Parameter(
+                name: 'last_name',
+                in: 'query',
+                description: 'Last name',
+                required: true,
+                schema: new OA\Schema(type: 'string'),
+            ),
+            new OA\Parameter(
+                name: 'gender',
+                in: 'query',
+                description: 'Gender',
+                required: true,
+                schema: new OA\Schema(type: 'string'),
+            ),
+            new OA\Parameter(
+                name: 'clinic_identity',
+                in: 'query',
+                description: 'Clinic identity',
+                required: true,
+                schema: new OA\Schema(type: 'integer'),
+            ),
+            new OA\Parameter(
+                name: 'date_of_birth',
+                in: 'query',
+                description: 'Date of birth',
+                required: true,
+                schema: new OA\Schema(type: 'string', format: 'date(dd/mm/yyyy)'),
+            ),
+            new OA\Parameter(
+                name: 'note',
+                in: 'query',
+                description: 'Note',
+                required: true,
+                schema: new OA\Schema(type: 'string'),
+            ),
+            new OA\Parameter(
+                name: 'secondary_therapist[]',
+                in: 'query',
+                description: 'Secondary therapist ids',
+                required: false,
+                schema: new OA\Schema(type: 'array', items: new OA\Schema\Items(type: 'integer')),
+            ),
+        ],
+        responses: [
+            new OA\Response(response: '200', description: 'successful operation'),
+            new OA\Response(response: 400, description: 'Bad request'),
+            new OA\Response(response: 404, description: 'Resource Not Found'),
+            new OA\Response(response: 401, description: 'Authentication is required'),
+        ],
+    )]
     public function store(Request  $request)
     {
         DB::beginTransaction();
@@ -539,7 +522,7 @@ class PatientController extends Controller
 
         Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))
             ->post(env('THERAPIST_SERVICE_URL') . '/therapist/new-patient-notification', [
-                'therapist_ids' => $request->get('secondary_therapists') ?: $request->get('supplementary_phc_workers') ?: [],
+                'therapist_ids' => $request->input('secondary_therapists') ?: $request->input('supplementary_phc_workers') ?: [],
                 'patient_first_name' => $user->first_name,
                 'patient_last_name' => $user->last_name,
             ]);
@@ -582,7 +565,7 @@ class PatientController extends Controller
         TherapistServiceHelper::AddNewChatRoom(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE), $chatRoomId, $authUser->therapist_user_id);
 
         // Invite secondary therapist.
-        foreach (($request->get('secondary_therapists') ?: $request->get('supplementary_phc_workers') ?: []) as $therapistId) {
+        foreach (($request->input('secondary_therapists') ?: $request->input('supplementary_phc_workers') ?: []) as $therapistId) {
             Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))
                 ->post(env('THERAPIST_SERVICE_URL') . '/transfer', [
                     'patient_id' => $user->id,
@@ -611,113 +594,89 @@ class PatientController extends Controller
     }
 
     /**
-     * @OA\Put(
-     *     path="/api/patient/{id}",
-     *     tags={"Patient"},
-     *     summary="Update patient",
-     *     operationId="updatePatient",
-     *     @OA\Parameter(
-     *         name="id",
-     *         in="path",
-     *         description="Id",
-     *         required=false,
-     *         @OA\Schema(
-     *             type="integer"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="phone",
-     *         in="query",
-     *         description="Phone",
-     *         required=false,
-     *         @OA\Schema(
-     *             type="string"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="dial_code",
-     *         in="query",
-     *         description="Dial code",
-     *         required=false,
-     *         @OA\Schema(
-     *             type="string"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="first_name",
-     *         in="query",
-     *         description="First name",
-     *         required=true,
-     *         @OA\Schema(
-     *             type="string"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="last_name",
-     *         in="query",
-     *         description="Last name",
-     *         required=true,
-     *         @OA\Schema(
-     *             type="string"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="gender",
-     *         in="query",
-     *         description="Gender",
-     *         required=true,
-     *         @OA\Schema(
-     *             type="string"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="date_of_birth",
-     *         in="query",
-     *         description="Date of birth",
-     *         required=false,
-     *         @OA\Schema(
-     *             type="string",
-     *             format="date(dd/mm/yyyy)"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="note",
-     *         in="query",
-     *         description="Note",
-     *         required=false,
-     *         @OA\Schema(
-     *             type="string"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="secondary_therapist[]",
-     *         in="query",
-     *         description="Secondary therapist ids",
-     *         required=false,
-     *         @OA\Schema(
-     *              type="array",
-     *              @OA\Items( type="integer")
-     *         )
-     *     ),
-     *     @OA\Response(
-     *         response="200",
-     *         description="successful operation"
-     *     ),
-     *     @OA\Response(response=400, description="Bad request"),
-     *     @OA\Response(response=404, description="Resource Not Found"),
-     *     @OA\Response(response=401, description="Authentication is required"),
-     *     security={
-     *         {
-     *             "oauth2_security": {}
-     *         }
-     *     },
-     * )
-     *
      * @param \Illuminate\Http\Request $request
      * @param int $id
      *
      * @return array
      */
+    #[OA\Operation\Put(
+        path: '/api/patient/{id}',
+        tags: ['Patient'],
+        summary: 'Update patient',
+        operationId: 'updatePatient',
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
+        parameters: [
+            new OA\Parameter(
+                name: 'id',
+                in: 'path',
+                description: 'Id',
+                required: true,
+                schema: new OA\Schema(type: 'integer'),
+            ),
+            new OA\Parameter(
+                name: 'phone',
+                in: 'query',
+                description: 'Phone',
+                required: false,
+                schema: new OA\Schema(type: 'string'),
+            ),
+            new OA\Parameter(
+                name: 'dial_code',
+                in: 'query',
+                description: 'Dial code',
+                required: false,
+                schema: new OA\Schema(type: 'string'),
+            ),
+            new OA\Parameter(
+                name: 'first_name',
+                in: 'query',
+                description: 'First name',
+                required: true,
+                schema: new OA\Schema(type: 'string'),
+            ),
+            new OA\Parameter(
+                name: 'last_name',
+                in: 'query',
+                description: 'Last name',
+                required: true,
+                schema: new OA\Schema(type: 'string'),
+            ),
+            new OA\Parameter(
+                name: 'gender',
+                in: 'query',
+                description: 'Gender',
+                required: true,
+                schema: new OA\Schema(type: 'string'),
+            ),
+            new OA\Parameter(
+                name: 'date_of_birth',
+                in: 'query',
+                description: 'Date of birth',
+                required: false,
+                schema: new OA\Schema(type: 'string', format: 'date(dd/mm/yyyy)'),
+            ),
+            new OA\Parameter(
+                name: 'note',
+                in: 'query',
+                description: 'Note',
+                required: false,
+                schema: new OA\Schema(type: 'string'),
+            ),
+            new OA\Parameter(
+                name: 'secondary_therapist[]',
+                in: 'query',
+                description: 'Secondary therapist ids',
+                required: false,
+                schema: new OA\Schema(type: 'array', items: new OA\Schema\Items(type: 'integer')),
+            ),
+        ],
+        responses: [
+            new OA\Response(response: '200', description: 'successful operation'),
+            new OA\Response(response: 400, description: 'Bad request'),
+            new OA\Response(response: 404, description: 'Resource Not Found'),
+            new OA\Response(response: 401, description: 'Authentication is required'),
+        ],
+    )]
     public function update(Request $request, $id)
     {
         try {
@@ -789,9 +748,11 @@ class PatientController extends Controller
                             'patient_first_name' => $user->first_name,
                             'patient_last_name' => $user->last_name,
                         ]);
-                } else {
-                    $dataUpdate['secondary_therapists'] = $data['secondary_therapists'];
                 }
+
+                // Apply removals; new therapists are added when they accept the invite.
+                $dataUpdate['secondary_therapists'] = array_values(array_intersect($user->secondary_therapists ?? [], $data['secondary_therapists']));
+                $this->handOverToLead($user, array_diff($user->secondary_therapists ?? [], $data['secondary_therapists']), $user->therapist_id);
             }
 
             if (isset($data['supplementary_phc_workers'])) {
@@ -816,9 +777,11 @@ class PatientController extends Controller
                             'patient_first_name' => $user->first_name,
                             'patient_last_name' => $user->last_name,
                         ]);
-                } else {
-                    $dataUpdate['supplementary_phc_workers'] = $data['supplementary_phc_workers'];
                 }
+
+                // Apply removals; new PHC workers are added when they accept the invite.
+                $dataUpdate['supplementary_phc_workers'] = array_values(array_intersect($user->supplementary_phc_workers ?? [], $data['supplementary_phc_workers']));
+                $this->handOverToLead($user, array_diff($user->supplementary_phc_workers ?? [], $data['supplementary_phc_workers']), $user->phc_worker_id);
             }
 
             // Update phone in phone service.
@@ -843,6 +806,42 @@ class PatientController extends Controller
         }
 
         return ['success' => true, 'message' => 'success_message.user_update'];
+    }
+
+    /**
+     * Hand over all treatment plans, assistive technologies and upcoming appointments
+     * created by removed supplementary therapists/PHC workers to the lead.
+     *
+     * @param \App\Models\User $user
+     * @param array $removedIds
+     * @param int|null $leadId
+     * @return void
+     */
+    private function handOverToLead(User $user, array $removedIds, $leadId)
+    {
+        if (empty($removedIds) || !$leadId) {
+            return;
+        }
+
+        // Activities added by the removed members in any of this patient's treatment plans (incl. the lead's).
+        Activity::whereIn('treatment_plan_id', $user->treatmentPlans()->select('id'))
+            ->whereIn('created_by', $removedIds)
+            ->get()
+            ->each(fn ($activity) => $activity->update(['created_by' => $leadId]));
+        $user->treatmentPlans()
+            ->whereIn('created_by', $removedIds)
+            ->get()
+            ->each(fn ($treatmentPlan) => $treatmentPlan->update(['created_by' => $leadId]));
+
+        AssistiveTechnology::where('patient_id', $user->id)
+            ->whereIn('therapist_id', $removedIds)
+            ->get()
+            ->each(fn ($assistiveTechnology) => $assistiveTechnology->update(['therapist_id' => $leadId]));
+        Appointment::where('patient_id', $user->id)
+            ->whereIn('therapist_id', $removedIds)
+            ->where('end_date', '>=', Carbon::now())
+            ->get()
+            ->each(fn ($appointment) => $appointment->update(['therapist_id' => $leadId]));
     }
 
     /**
@@ -874,83 +873,69 @@ class PatientController extends Controller
     }
 
     /**
-     * @OA\Get(
-     *     path="/api/patient/list/by-therapist-ids",
-     *     tags={"Patient"},
-     *     summary="Patient list by therapist ids",
-     *     operationId="patientListByTherapistIds",
-     *     @OA\Parameter(
-     *         name="therapist_ids[]",
-     *         in="query",
-     *         description="Therapist ids",
-     *         required=true,
-     *         @OA\Schema(
-     *              type="array",
-     *              @OA\Items( type="integer")
-     *         )
-     *     ),
-     *     @OA\Response(
-     *         response="200",
-     *         description="successful operation"
-     *     ),
-     *     @OA\Response(response=400, description="Bad request"),
-     *     @OA\Response(response=404, description="Resource Not Found"),
-     *     @OA\Response(response=401, description="Authentication is required"),
-     *     security={
-     *         {
-     *             "oauth2_security": {}
-     *         }
-     *     },
-     * )
-     *
      * @param \Illuminate\Http\Request $request
      *
      * @return \Illuminate\Http\Resources\Json\AnonymousResourceCollection
      */
+    #[OA\Operation\Get(
+        path: '/api/patient/list/by-therapist-ids',
+        tags: ['Patient'],
+        summary: 'Patient list by therapist ids',
+        operationId: 'patientListByTherapistIds',
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
+        parameters: [
+            new OA\Parameter(
+                name: 'therapist_ids[]',
+                in: 'query',
+                description: 'Therapist ids',
+                required: true,
+                schema: new OA\Schema(type: 'array', items: new OA\Schema\Items(type: 'integer')),
+            ),
+        ],
+        responses: [
+            new OA\Response(response: '200', description: 'successful operation'),
+            new OA\Response(response: 400, description: 'Bad request'),
+            new OA\Response(response: 404, description: 'Resource Not Found'),
+            new OA\Response(response: 401, description: 'Authentication is required'),
+        ],
+    )]
     public function getByTherapistIds(Request $request)
     {
-        $therapistIds = $request->get('therapist_ids', []);
+        $therapistIds = $request->input('therapist_ids', []);
         $patients = User::whereIn('therapist_id', $therapistIds)->get();
         return PatientListResource::collection($patients);
     }
 
     /**
-     * @OA\Get(
-     *     path="/api/patient/list/by-phc-worker-ids",
-     *     tags={"Patient"},
-     *     summary="Patient list by PHC worker ids",
-     *     operationId="patientListByPhcWorkerIds",
-     *     @OA\Parameter(
-     *         name="phc_worker_ids[]",
-     *         in="query",
-     *         description="PHC worker ids",
-     *         required=true,
-     *         @OA\Schema(
-     *              type="array",
-     *              @OA\Items(type="integer")
-     *         )
-     *     ),
-     *     @OA\Response(
-     *         response="200",
-     *         description="successful operation"
-     *     ),
-     *     @OA\Response(response=400, description="Bad request"),
-     *     @OA\Response(response=404, description="Resource Not Found"),
-     *     @OA\Response(response=401, description="Authentication is required"),
-     *     security={
-     *         {
-     *             "oauth2_security": {}
-     *         }
-     *     },
-     * )
-     *
      * @param \Illuminate\Http\Request $request
      *
      * @return \Illuminate\Http\Resources\Json\AnonymousResourceCollection
      */
+    #[OA\Operation\Get(
+        path: '/api/patient/list/by-phc-worker-ids',
+        tags: ['Patient'],
+        summary: 'Patient list by PHC worker ids',
+        operationId: 'patientListByPhcWorkerIds',
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
+        parameters: [
+            new OA\Parameter(
+                name: 'phc_worker_ids[]',
+                in: 'query',
+                description: 'PHC worker ids',
+                required: true,
+                schema: new OA\Schema(type: 'array', items: new OA\Schema\Items(type: 'integer')),
+            ),
+        ],
+        responses: [
+            new OA\Response(response: '200', description: 'successful operation'),
+            new OA\Response(response: 400, description: 'Bad request'),
+            new OA\Response(response: 404, description: 'Resource Not Found'),
+            new OA\Response(response: 401, description: 'Authentication is required'),
+        ],
+    )]
     public function getByPhcWorkerIds(Request $request)
     {
-        $phcWorkerIds = $request->get('phc_worker_ids', []);
+        $phcWorkerIds = $request->input('phc_worker_ids', []);
 
         $patients = User::whereIn('phc_worker_id', $phcWorkerIds)->get();
 
@@ -1014,38 +999,32 @@ class PatientController extends Controller
     }
 
     /**
-     * @OA\Get(
-     *     path="/api/patient/list/by-therapist-id",
-     *     tags={"Patient"},
-     *     summary="Patient list by therapist id",
-     *     operationId="patientListByTherapistId",
-     *     @OA\Parameter(
-     *         name="therapist_id",
-     *         in="query",
-     *         description="Therapist id",
-     *         required=true,
-     *         @OA\Schema(
-     *              type="integer"
-     *         )
-     *     ),
-     *     @OA\Response(
-     *         response="200",
-     *         description="successful operation"
-     *     ),
-     *     @OA\Response(response=400, description="Bad request"),
-     *     @OA\Response(response=404, description="Resource Not Found"),
-     *     @OA\Response(response=401, description="Authentication is required"),
-     *     security={
-     *         {
-     *             "oauth2_security": {}
-     *         }
-     *     },
-     * )
-     *
      * @param \Illuminate\Http\Request $request
      *
      * @return array
      */
+    #[OA\Operation\Get(
+        path: '/api/patient/list/by-therapist-id',
+        tags: ['Patient'],
+        summary: 'Patient list by therapist id',
+        operationId: 'patientListByTherapistId',
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
+        parameters: [
+            new OA\Parameter(
+                name: 'therapist_id',
+                in: 'query',
+                description: 'Therapist id',
+                required: true,
+                schema: new OA\Schema(type: 'integer'),
+            ),
+        ],
+        responses: [
+            new OA\Response(response: '200', description: 'successful operation'),
+            new OA\Response(response: 400, description: 'Bad request'),
+            new OA\Response(response: 404, description: 'Resource Not Found'),
+            new OA\Response(response: 401, description: 'Authentication is required'),
+        ],
+    )]
     public function getByTherapistId(Request $request)
     {
         $data = $request->all();
@@ -1064,7 +1043,7 @@ class PatientController extends Controller
      */
     public function getPatientForTherapistRemove(Request $request)
     {
-        $therapistId = $request->get('therapist_id');
+        $therapistId = $request->input('therapist_id');
 
         $query = User::query();
 
@@ -1084,7 +1063,7 @@ class PatientController extends Controller
      */
     public function getPatientOfRemovePhcWorker(Request $request)
     {
-        $phcWorkerId = $request->get('phc_worker_id');
+        $phcWorkerId = $request->input('phc_worker_id');
 
         $patients = User::where('phc_worker_id', $phcWorkerId)->orWhereJsonContains('supplementary_phc_workers', $phcWorkerId)->get();
 
@@ -1092,49 +1071,42 @@ class PatientController extends Controller
     }
 
     /**
-     * @OA\Post(
-     *     path="/api/patient/activateDeactivateAccount/{user}",
-     *     tags={"Patient"},
-     *     summary="Activate deactivate patient account",
-     *     operationId="patientActivateDeactivateAccount",
-     *     @OA\Parameter(
-     *         name="user",
-     *         in="path",
-     *         description="User id",
-     *         required=true,
-     *         @OA\Schema(
-     *              type="integer"
-     *         )
-     *     ),
-     *     @OA\Parameter(
-     *         name="enabled",
-     *         in="query",
-     *         description="Enabled",
-     *         required=true,
-     *         @OA\Schema(
-     *              type="boolean"
-     *         )
-     *     ),
-     *     @OA\Response(
-     *         response="200",
-     *         description="successful operation"
-     *     ),
-     *     @OA\Response(response=400, description="Bad request"),
-     *     @OA\Response(response=404, description="Resource Not Found"),
-     *     @OA\Response(response=401, description="Authentication is required"),
-     *     security={
-     *         {
-     *             "oauth2_security": {}
-     *         }
-     *     },
-     * )
-     *
      * @param Request $request
      * @param \App\Models\User $user
      * @return array
      */
-    public function activateDeactivateAccount(Request $request, User $user)
+    #[OA\Operation\Post(
+        path: '/api/patient/activateDeactivateAccount/{user}',
+        tags: ['Patient'],
+        summary: 'Activate deactivate patient account',
+        operationId: 'patientActivateDeactivateAccount',
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
+        parameters: [
+            new OA\Parameter(
+                name: 'user',
+                in: 'path',
+                description: 'User id',
+                required: true,
+                schema: new OA\Schema(type: 'integer'),
+            ),
+            new OA\Parameter(
+                name: 'enabled',
+                in: 'query',
+                description: 'Enabled',
+                required: true,
+                schema: new OA\Schema(type: 'boolean'),
+            ),
+        ],
+        responses: [
+            new OA\Response(response: '200', description: 'successful operation'),
+            new OA\Response(response: 400, description: 'Bad request'),
+            new OA\Response(response: 404, description: 'Resource Not Found'),
+            new OA\Response(response: 401, description: 'Authentication is required'),
+        ],
+    )]
+    public function activateDeactivateAccount(Request $request, $id)
     {
+        $user = User::findOrFail($id);
         $enabled = $request->boolean('enabled');
         $user->update(['enabled' => $enabled]);
 
@@ -1142,40 +1114,34 @@ class PatientController extends Controller
     }
 
     /**
-     * @OA\Post(
-     *     path="/api/patient/deleteAccount/{user}",
-     *     tags={"Patient"},
-     *     summary="Delete user account",
-     *     operationId="deleteUserAccount",
-     *     @OA\Parameter(
-     *         name="user",
-     *         in="path",
-     *         description="User id",
-     *         required=true,
-     *         @OA\Schema(
-     *              type="integer"
-     *         )
-     *     ),
-     *     @OA\Response(
-     *         response="200",
-     *         description="successful operation"
-     *     ),
-     *     @OA\Response(response=400, description="Bad request"),
-     *     @OA\Response(response=404, description="Resource Not Found"),
-     *     @OA\Response(response=401, description="Authentication is required"),
-     *     security={
-     *         {
-     *             "oauth2_security": {}
-     *         }
-     *     },
-     * )
-     *
      * @param \Illuminate\Http\Request $request
      * @param $id
      *
      * @return array
      * @throws \Exception
      */
+    #[OA\Operation\Post(
+        path: '/api/patient/deleteAccount/{user}',
+        tags: ['Patient'],
+        summary: 'Delete user account',
+        operationId: 'deleteUserAccount',
+        security: [new OA\Security\Requirement(scheme: 'oauth2_security')],
+        parameters: [
+            new OA\Parameter(
+                name: 'user',
+                in: 'path',
+                description: 'User id',
+                required: true,
+                schema: new OA\Schema(type: 'integer'),
+            ),
+        ],
+        responses: [
+            new OA\Response(response: '200', description: 'successful operation'),
+            new OA\Response(response: 400, description: 'Bad request'),
+            new OA\Response(response: 404, description: 'Resource Not Found'),
+            new OA\Response(response: 401, description: 'Authentication is required'),
+        ],
+    )]
     public function deleteAccount(Request $request, $id)
     {
         $user = User::withTrashed()->findOrFail($id);
@@ -1233,7 +1199,7 @@ class PatientController extends Controller
      */
     public function deleteByClinicId(Request $request)
     {
-        $clinicId = $request->get('clinic_id');
+        $clinicId = $request->input('clinic_id');
         $users = User::where('clinic_id', $clinicId)->get();
         if (count($users) > 0) {
             foreach ($users as $user) {
@@ -1256,7 +1222,7 @@ class PatientController extends Controller
      */
     public function deleteByTherapistId(Request $request)
     {
-        $therapistId = $request->get('therapist_id');
+        $therapistId = $request->input('therapist_id');
         $hardDelete = $request->boolean('hard_delete');
 
         $users = User::where('therapist_id', $therapistId)->get();
@@ -1293,7 +1259,7 @@ class PatientController extends Controller
      */
     public function deleteByPhcWorkerId(Request $request)
     {
-        $phcWorkerId = $request->get('phc_worker_id');
+        $phcWorkerId = $request->input('phc_worker_id');
         $hardDelete = $request->boolean('hard_delete');
 
         $users = User::where('phc_worker_id', $phcWorkerId)->get();
@@ -1332,14 +1298,14 @@ class PatientController extends Controller
      */
     public function transferToTherapist(Request $request, User $user)
     {
-        $therapistId = $request->get('therapist_id');
-        $oldTherapistChatRooms = $request->get('chat_rooms');
-        $newTherapistChatRooms = $request->get('new_chat_rooms');
-        $authUserType = $request->get('auth_user_type');
+        $therapistId = $request->input('therapist_id');
+        $oldTherapistChatRooms = $request->input('chat_rooms');
+        $newTherapistChatRooms = $request->input('new_chat_rooms');
+        $authUserType = $request->input('auth_user_type');
         $chatRooms = $user->chat_rooms;
         $isGlobalAdmin = Auth::user()->user_type === User::GROUP_ORGANIZATION_ADMIN || Auth::user()->user_type === User::ADMIN_GROUP_COUNTRY_ADMIN || Auth::user()->user_type === User::GROUP_REGIONAL_ADMIN || Auth::user()->user_type === User::GROUP_PHC_SERVICE_ADMIN;
 
-        if ($request->get('therapist_type') === 'supplementary') {
+        if ($request->input('therapist_type') === 'supplementary') {
             if ($user->phc_worker_id && $authUserType === User::GROUP_PHC_WORKER) {
                 $updateData['supplementary_phc_workers'] = array_unique(array_merge($user->supplementary_phc_workers ?? [], [$therapistId]));
             } else {
@@ -1363,29 +1329,28 @@ class PatientController extends Controller
                 unset($secondaryTherapists[$key]);
             }
 
-            // Update own activities.
-            $ongoingTreatmentPlan = $user->treatmentPlans()
-                ->whereDate('start_date', '<=', Carbon::now())
-                ->whereDate('end_date', '>=', Carbon::now())
-                ->get();
-            $plannedTreatmentPlans = $user->treatmentPlans()
-                ->whereDate('end_date', '>', Carbon::now())
-                ->orderBy('start_date')
-                ->get();
+            // Hand over the previous owner's treatment plans, assistive technologies
+            // and upcoming appointments for this patient (items created by others stay untouched).
+            $previousOwnerId = $user->phc_worker_id && ($authUserType === User::GROUP_PHC_WORKER || $isGlobalAdmin) ? $user->phc_worker_id : $user->therapist_id;
+            // Activities added by the previous owner in any of this patient's treatment plans.
+            Activity::whereIn('treatment_plan_id', $user->treatmentPlans()->select('id'))
+                ->where('created_by', $previousOwnerId)
+                ->get()
+                ->each(fn ($activity) => $activity->update(['created_by' => $therapistId]));
+            $user->treatmentPlans()
+                ->where('created_by', $previousOwnerId)
+                ->get()
+                ->each(fn ($treatmentPlan) => $treatmentPlan->update(['created_by' => $therapistId]));
 
-            if (count($plannedTreatmentPlans) > 0) {
-                foreach ($plannedTreatmentPlans as $treatmentPlan) {
-                    Activity::where('treatment_plan_id', $treatmentPlan['id'])->update(['created_by' => $therapistId]);
-
-                    TreatmentPlan::where('id', $treatmentPlan['id'])->update(['created_by' => $therapistId]);
-                }
-            }
-
-            if (count($ongoingTreatmentPlan) > 0) {
-                Activity::where('treatment_plan_id', $ongoingTreatmentPlan[0]->id)->update(['created_by' => $therapistId]);
-
-                TreatmentPlan::where('id', $ongoingTreatmentPlan[0]->id)->update(['created_by' => $therapistId]);
-            }
+            AssistiveTechnology::where('patient_id', $user->id)
+                ->where('therapist_id', $previousOwnerId)
+                ->get()
+                ->each(fn ($assistiveTechnology) => $assistiveTechnology->update(['therapist_id' => $therapistId]));
+            Appointment::where('patient_id', $user->id)
+                ->where('therapist_id', $previousOwnerId)
+                ->where('end_date', '>=', Carbon::now())
+                ->get()
+                ->each(fn ($appointment) => $appointment->update(['therapist_id' => $therapistId]));
 
             // Check if chat rooms of new therapist exist.
             $chatRoomOfNewTherapists = array_intersect($newTherapistChatRooms ?? [], $chatRooms ?? []);
@@ -1412,7 +1377,7 @@ class PatientController extends Controller
         $user->update($updateData);
         $user->save();
 
-        if ($request->get('therapist_type') === 'lead') {
+        if ($request->input('therapist_type') === 'lead') {
             // Remove all active requests of patient transfer
             Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))
                 ->delete(env('THERAPIST_SERVICE_URL') . '/transfer/delete/by-patient', [
@@ -1459,64 +1424,140 @@ class PatientController extends Controller
             'therapist_type' => 'required|in:lead,supplementary',
         ]);
 
-        $user = User::find($request->get('patient_id'));
+        $user = User::find($request->input('patient_id'));
 
-        if ($request->get('therapist_type') === 'lead') {
-            $user->update(['therapist_id' => $request->get('therapist_id')]);
+        if ($request->input('therapist_type') === 'lead') {
+            $user->update(['therapist_id' => $request->input('therapist_id')]);
         }
 
         return ['success' => true, 'message' => 'success_message.transfer_accept'];
     }
 
     /**
+     * The signed-in patient's profile, as the login returns it. The app reads its care team from it (the chat rooms it
+     * lists), which changes while the patient stays signed in, e.g. when a supplementary health worker is assigned.
+     *
+     * @return array
+     */
+    public function getProfile()
+    {
+        return ['success' => true, 'data' => new ProfileResource(Auth::user())];
+    }
+
+    /**
      * @param \Illuminate\Http\Request $request
      *
-     * @return \Symfony\Component\HttpFoundation\BinaryFileResponse
+     * @return \Symfony\Component\HttpFoundation\BinaryFileResponse|\Illuminate\Http\JsonResponse
      * @throws \Mpdf\MpdfException
      */
     public function export(Request $request)
     {
         /** @var \App\Models\User $user */
         $user = Auth::user();
-        $timezone = $request->get('timezone');
+        $timezone = PatientExportHelper::timezone($request->input('timezone'));
 
+        $exportName = PatientExportHelper::zipName($user->last_name . '_' . $user->first_name) ?: $user->identity;
+        // Put everything in one root folder so extracting doesn't spill files into the current directory.
+        $root = $exportName . '/';
+
+        // A file of its own per request: with one name per user, two exports at once (a retry, a second device)
+        // overwrote each other, and the first to finish deleted the file the other was still sending.
+        $fileName = tempnam(storage_path('app'), 'patient_data_');
         $zip = new \ZipArchive();
-        $fileName = storage_path('app/' . $user->id . '_patient_data.zip');
 
-        if ($zip->open($fileName, \ZipArchive::CREATE) === TRUE) {
+        if ($fileName === false || $zip->open($fileName, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
+            Log::error('Patient export: could not create the zip file for user ' . $user->id);
+            if ($fileName !== false) {
+                @unlink($fileName);
+            }
+
+            return response()->json(['success' => false, 'message' => 'error.message.internal.server'], 500);
+        }
+
+        // Attachments are streamed to disk and added from there: ZipArchive holds added strings in memory until
+        // close(), and a chat with videos ran out of memory. addFile() reads them at close(), so they're kept until then.
+        $attachmentFiles = [];
+        $isZipOpen = true;
+
+        try {
             $patientProfileExport = new PatientProfileExport($user);
-            $zip->addFromString('profile.pdf', $patientProfileExport->Output('profile.pdf', Destination::STRING_RETURN));
+            $zip->addFromString($root . 'profile.pdf', $patientProfileExport->Output('profile.pdf', Destination::STRING_RETURN));
 
             foreach ($user->treatmentPlans()->get() as $treatmentPlan) {
                 $treatmentPlanExport = new TreatmentPlanExport($treatmentPlan, $request);
                 $zip->addFromString(
-                    $treatmentPlan->name . '_' . $treatmentPlan->start_date->format('Y-m-d') . '.pdf',
+                    $root . PatientExportHelper::zipName($treatmentPlan->name . '_' . $treatmentPlan->start_date->format('Y-m-d')) . '.pdf',
                     $treatmentPlanExport->Output('treatment_plan.pdf', Destination::STRING_RETURN)
                 );
             }
 
-            foreach ($user->chat_rooms as $room_id) {
-                $messages = RocketChatHelper::getMessages($user, $room_id);
-                $room_usernames = RocketChatHelper::getRoom($user, $room_id);
-                $patient = RocketChatHelper::getUser($room_usernames['patient_username']);
-                $therapist = RocketChatHelper::getUser($room_usernames['therapist_username']);
+            // Use the rooms from Rocket.Chat: users.chat_rooms can miss rooms (e.g. after a transfer).
+            $patient = RocketChatHelper::getUser($user->identity);
+            foreach (RocketChatHelper::getDirectRooms($user) as $room) {
+                $therapistUsername = collect($room['usernames'] ?? [])->first(fn ($username) => $username !== $user->identity);
+                if (!$therapistUsername) {
+                    continue;
+                }
 
+                $messages = RocketChatHelper::getMessages($user, $room['_id']);
+                $therapist = PatientExportHelper::chatPartner($therapistUsername);
+
+                $chatName = 'chat-' . strtolower(str_replace(' ', '-', PatientExportHelper::zipName($therapist['name'])));
+                if ($zip->locateName($root . $chatName . '.pdf') !== false) {
+                    // Two therapists can share a name; don't overwrite the earlier chat.
+                    $chatName .= '-' . strtolower($therapistUsername);
+                }
+
+                // Attachments of each chat go into a folder named after the chat PDF.
                 foreach ($messages as $message) {
-                    if (isset($message['file'])) {
-                        $download_file = file_get_contents(env('ROCKET_CHAT_URL') . '/file-upload/' . $message['file']['_id'] . '/' . $message['file']['_id'] . '?rc_uid=' . env('ROCKET_CHAT_ADMIN_USER_ID') . '&rc_token=' . env('ROCKET_CHAT_ADMIN_AUTH_TOKEN'));
-                        $zip->addFromString($message['file']['name'], $download_file);
+                    if (!isset($message['file'])) {
+                        continue;
                     }
+
+                    $downloadedFile = PatientExportHelper::downloadChatFile($message['file']['_id']);
+                    if ($downloadedFile === null) {
+                        continue;
+                    }
+
+                    $attachmentFiles[] = $downloadedFile;
+                    $attachmentName = PatientExportHelper::zipName($message['file']['name'] ?? '') ?: $message['file']['_id'];
+                    $attachment = $root . $chatName . '/' . $attachmentName;
+                    if ($zip->locateName($attachment) !== false) {
+                        $attachment = $root . $chatName . '/' . $message['file']['_id'] . '_' . $attachmentName;
+                    }
+                    $zip->addFile($downloadedFile, $attachment);
                 }
 
                 $chatExport = new ChatExport($messages, $patient, $therapist, $timezone);
-                $file = 'chat-' . strtolower(str_replace(' ', '-', $therapist['name'])) . '.pdf';
-                $zip->addFromString($file, $chatExport->Output($file, Destination::STRING_RETURN));
+                $zip->addFromString($root . $chatName . '.pdf', $chatExport->Output($chatName . '.pdf', Destination::STRING_RETURN));
             }
 
-            $zip->close();
+            // A failed close() leaves the archive unusable (any further call throws ValueError), so it counts as closed
+            // either way. Its warning is silenced, as Laravel would turn it into an exception without the reason.
+            $isZipOpen = false;
+            if (!@$zip->close()) {
+                throw new \RuntimeException('Patient export: could not write the zip file: ' . (error_get_last()['message'] ?? 'unknown error'));
+            }
+        } catch (\Throwable $e) {
+            // Drop what was added, so the archive isn't written out when it's freed, then remove the file.
+            if ($isZipOpen) {
+                try {
+                    $zip->unchangeAll();
+                    @$zip->close();
+                } catch (\Throwable) {
+                    // The original error is the one to report.
+                }
+            }
+            @unlink($fileName);
+
+            throw $e;
+        } finally {
+            foreach ($attachmentFiles as $attachmentFile) {
+                @unlink($attachmentFile);
+            }
         }
 
-        return response()->download($fileName, $user->last_name . $user->first_name . '.zip')->deleteFileAfterSend();
+        return response()->download($fileName, $exportName . '.zip')->deleteFileAfterSend();
     }
 
     /**
@@ -1525,8 +1566,8 @@ class PatientController extends Controller
      */
     public function deleteChatRoomById(Request $request)
     {
-        $chatRoomId = $request->get('chat_room_id');
-        $patientId = $request->get('patient_id');
+        $chatRoomId = $request->input('chat_room_id');
+        $patientId = $request->input('patient_id');
 
         $patient = User::where('id', $patientId)->first();
         $chatRooms = $patient['chat_rooms'];
@@ -1547,8 +1588,8 @@ class PatientController extends Controller
      */
     public function getPatientByPhone(Request $request)
     {
-        $phone = $request->get('phone');
-        $patientId = $request->get('patientId');
+        $phone = $request->input('phone');
+        $patientId = $request->input('patientId');
         if ($patientId) {
             $patient = User::where('phone', $phone)->whereNotIn('id', [$patientId])
                 ->count();
@@ -1689,33 +1730,9 @@ class PatientController extends Controller
      */
     public function getCallAccessToken(Request $request)
     {
-        $twilioAccountSid = env('TWILIO_ACCOUNT_SID');
-        $twilioApiKey = env('TWILIO_API_KEY');
-        $twilioApiSecret = env('TWILIO_API_KEY_SECRET');
+        $token = app(CallTokenService::class)->create(Auth::user(), $request->room_id);
 
-        $user = Auth::user();
-
-        $identity = $user['identity'];
-        $countryId = $user['country_id'];
-        $name = $user['last_name'] . ' ' . $user['first_name'];
-
-        // Create access token, which we will serialize and send to the client.
-        $token = new AccessToken(
-            $twilioAccountSid,
-            $twilioApiKey,
-            $twilioApiSecret,
-            3600,
-            "$identity###$countryId###$name",
-        );
-
-        // Create Video grant.
-        $videoGrant = new VideoGrant();
-        $videoGrant->setRoom($request->room_id);
-
-        // Add grant to token.
-        $token->addGrant($videoGrant);
-
-        return ['success' => true, 'token' => $token->toJWT()];
+        return ['success' => true, 'token' => $token];
     }
 
     /**
@@ -1759,7 +1776,7 @@ class PatientController extends Controller
      */
     public function getByIds(Request $request)
     {
-        $patient_ids = $request->get('patient_ids', []);
+        $patient_ids = $request->input('patient_ids', []);
 
         return [
             'success' => true,
@@ -1798,7 +1815,7 @@ class PatientController extends Controller
         }
 
         if (isset($data['filters'])) {
-            $filters = $request->get('filters');
+            $filters = $request->input('filters');
             $query->where(function ($query) use ($filters) {
                 foreach ($filters as $filter) {
                     $filterObj = json_decode($filter);

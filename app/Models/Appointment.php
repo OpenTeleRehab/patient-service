@@ -11,8 +11,8 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Http;
 use Spatie\Activitylog\Models\Activity as ActivityLog;
-use Spatie\Activitylog\Traits\LogsActivity;
-use Spatie\Activitylog\LogOptions;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 class Appointment extends Model
 {
@@ -54,26 +54,41 @@ class Appointment extends Model
     ];
 
     /**
+     * Exclude appointments that either participant has cancelled or rejected.
+     *
+     * @param \Illuminate\Database\Eloquent\Builder $query
+     * @return \Illuminate\Database\Eloquent\Builder
+     */
+    public function scopeActive(Builder $query): Builder
+    {
+        $inactiveStatuses = [self::STATUS_CANCELLED, self::STATUS_REJECTED];
+
+        return $query->whereNotIn('therapist_status', $inactiveStatuses)
+            ->whereNotIn('patient_status', $inactiveStatuses);
+    }
+
+    /**
      * Get the options for activity logging.
      *
-     * @return \Spatie\Activitylog\LogOptions
+     * @return \Spatie\Activitylog\Support\LogOptions
      */
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
             ->logAll()
             ->logOnlyDirty()
-            ->dontSubmitEmptyLogs()
-            ->logExcept(['id', 'created_at', 'updated_at', 'created_by_therapist', 'patient_id', 'therapist_id']);
+            ->dontLogEmptyChanges()
+            ->logExcept(['id', 'created_at', 'updated_at', 'created_by_therapist']);
     }
 
     /**
      * Modify the activity properties before it is saved.
      *
      * @param \Spatie\Activitylog\Models\Activity $activity
+     * @param string $eventName
      * @return void
      */
-    public function tapActivity(ActivityLog $activity)
+    public function beforeActivityLogged(ActivityLog $activity, string $eventName)
     {
         $authUser = Auth::user();
         if ($authUser->therapist_user_id || $authUser->admin_user_id) {
@@ -206,16 +221,12 @@ class Appointment extends Model
             $title .= sprintf(' %s', $participantName);
         }
 
-        if (isset($user['devices'])) {
-            foreach ($user['devices'] as $device) {
-                $fcmToken = $device['fcm_token'];
-                $fcmToken && event(new AppointmentEvent($fcmToken, $title, $appointment->start_date, $appointment->end_date));
-            }
-        }
+        // A patient here or a health worker from the therapist service: both have a token per device.
+        $devices = $user instanceof User ? $user->devices : ($user['devices'] ?? []);
 
-        if (isset($user['firebase_token'])) {
-            $fcmToken = $user['firebase_token'];
-            event(new AppointmentEvent($fcmToken, $title, $appointment->start_date, $appointment->end_date));
+        foreach ($devices as $device) {
+            $fcmToken = $device['fcm_token'];
+            $fcmToken && event(new AppointmentEvent($fcmToken, $title, $appointment));
         }
 
         return true;

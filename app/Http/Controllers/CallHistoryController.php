@@ -27,14 +27,14 @@ class CallHistoryController extends Controller
 
         if ($request->has('all')) {
             $twilio = new Client($twilioAccountSid, $twilioAuthToken);
-            $rooms = $twilio->video->rooms->read([
+            $rooms = $twilio->video->v1->rooms->read([
                 'status' => CallHistory::CALL_COMPLETED,
             ]);
 
             self::storeData($rooms, $request, $twilio);
         } else {
             $twilio = new Client($twilioAccountSid, $twilioAuthToken);
-            $rooms = $twilio->video->rooms->read([
+            $rooms = $twilio->video->v1->rooms->read([
                 'status' => CallHistory::CALL_COMPLETED,
                 'dateCreatedAfter' => $startOfYesterday,
                 'dateCreatedBefore' => $endOfYesterday,
@@ -49,7 +49,7 @@ class CallHistoryController extends Controller
     public static function storeData($rooms, $request, $twilio)
     {
         foreach ($rooms as $room) {
-            $participants = $twilio->video->rooms($room->sid)->participants->read();
+            $participants = $twilio->video->v1->rooms($room->sid)->participants->read();
             foreach ($participants as $participant) {
                 if (str_contains($participant->identity, '###')) {
                     $identity = explode('###', $participant->identity);
@@ -59,7 +59,7 @@ class CallHistoryController extends Controller
 
                 if (count($identity) > 1) {
                     // For other patient service host
-                    if ($request->get('country_id') && $identity[1] === $request->get('country_id')) {
+                    if ($request->input('country_id') && $identity[1] === $request->input('country_id')) {
                         $patient = User::where('identity', $identity[0])->first();
                         if ($patient) {
                             CallHistory::updateOrCreate([
@@ -73,7 +73,7 @@ class CallHistoryController extends Controller
                             ]);
                         }
 
-                    } else if ($request->get('host_country_ids') && !in_array($identity[1], $request->get('host_country_ids'))) { // This for golbal paitent host
+                    } else if ($request->input('host_country_ids') && !in_array($identity[1], $request->input('host_country_ids'))) { // This for golbal paitent host
                         $patient = User::where('identity', $identity[0])->first();
                         if ($patient) {
                             CallHistory::updateOrCreate([

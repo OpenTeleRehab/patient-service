@@ -63,7 +63,7 @@ class PatientForTherapistRemoveResource extends JsonResource
     private function isSecondaryTherapist($secondary_therapists, $request)
     {
         $isSecondaryTherapist = false;
-        if (!empty($secondary_therapists) && in_array($request->get('therapist_id'), $secondary_therapists)) {
+        if (!empty($secondary_therapists) && in_array($request->input('therapist_id'), $secondary_therapists)) {
             $isSecondaryTherapist = true;
         }
 

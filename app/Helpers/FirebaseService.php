@@ -38,8 +38,23 @@ class FirebaseService
         curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_POSTFIELDS, $data);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 10);
 
-        return curl_exec($ch);
+        $response = curl_exec($ch);
+        $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $error = curl_error($ch);
+        curl_close($ch);
+
+        if ($response === false || $status >= 400) {
+            Log::error('FCM push failed', [
+                'body' => $message['data']['body'] ?? $message['notification']['body'] ?? null,
+                'status' => $status,
+                'error' => $error ?: $response,
+            ]);
+        }
+
+        return $response;
     }
 
     /**

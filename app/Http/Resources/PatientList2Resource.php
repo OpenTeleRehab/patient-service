@@ -46,7 +46,7 @@ class PatientList2Resource extends JsonResource
             'lastTreatmentPlan' => $lastTreatmentPlan
         ];
 
-        if ($request->get('type') !== User::ADMIN_GROUP_GLOBAL_ADMIN) {
+        if ($request->input('type') !== User::ADMIN_GROUP_GLOBAL_ADMIN) {
             $responseData = array_merge($responseData, [
                 'first_name' => $this->first_name,
                 'last_name' => $this->last_name,
@@ -80,7 +80,7 @@ class PatientList2Resource extends JsonResource
     private function isSecondaryTherapist($secondary_therapists, $request)
     {
         $isSecondaryTherapist = false;
-        if (!empty($secondary_therapists) && in_array($request->get('therapist_id'), $secondary_therapists)) {
+        if (!empty($secondary_therapists) && in_array($request->input('therapist_id'), $secondary_therapists)) {
             $isSecondaryTherapist = true;
         }
 

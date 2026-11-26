@@ -2,9 +2,9 @@
 
 namespace App\Exports;
 
+use App\Helpers\PdfHelper;
 use App\Helpers\TranslationHelper;
 use Illuminate\Contracts\View\View;
-use Mpdf\Mpdf;
 
 class ChatExport
 {
@@ -68,7 +68,7 @@ class ChatExport
      */
     public function outPut($name = '', $dest = '')
     {
-        $mpdf = new Mpdf();
+        $mpdf = PdfHelper::create();
         $mpdf->WriteHTML($this->view());
         return $mpdf->Output($name, $dest);
     }

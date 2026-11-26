@@ -14,6 +14,7 @@ use App\Models\Referral;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
+use App\Helpers\TranslationHelper;
 use App\Helpers\UserHelper;
 
 class ReferralAssignmentController extends Controller
@@ -27,7 +28,7 @@ class ReferralAssignmentController extends Controller
     {
         $user = Auth::user();
         $data = $request->all();
-        $pageSize = $request->get('page_size', 10);
+        $pageSize = $request->input('page_size', 10);
 
         $query = ReferralAssignment::where('status', ReferralAssignment::STATUS_INVITED)
             ->whereHas('referral')
@@ -42,7 +43,7 @@ class ReferralAssignmentController extends Controller
         }
 
         if (isset($data['filters'])) {
-            $filters = $request->get('filters');
+            $filters = $request->input('filters');
             $query->where(function ($query) use ($filters) {
                 foreach ($filters as $filter) {
                     $filterObj = json_decode($filter);
@@ -87,14 +88,17 @@ class ReferralAssignmentController extends Controller
 
         $phcWorkers = collect($phcWorkerResponse)->keyBy('id');
 
-        $referralAssignments->transform(function ($assignment) use ($phcWorkers, $user) {
+        // Fetched once so each name doesn't trigger its own request to admin service.
+        $translations = TranslationHelper::getTranslations($user?->language_id);
+
+        $referralAssignments->transform(function ($assignment) use ($phcWorkers, $user, $translations) {
             $phcNames = [];
 
             $leadWorkerId = $assignment->referral->patient->phc_worker_id;
             $leadWorker = $phcWorkers[$leadWorkerId] ?? null;
 
             if ($leadWorker) {
-                $phcNames[] = UserHelper::getFullName($leadWorker['last_name'], $leadWorker['first_name'], $user?->language_id);
+                $phcNames[] = UserHelper::getFullName($leadWorker['last_name'], $leadWorker['first_name'], $user?->language_id, $translations);
             }
 
             $supplementaryWorkerIds = (array) ($assignment->referral->patient->supplementary_phc_workers ?? []);
@@ -102,7 +106,7 @@ class ReferralAssignmentController extends Controller
             $supplementaryPhcWorkerNames = collect($supplementaryWorkerIds)
                 ->map(fn($id) => $phcWorkers[$id] ?? null)
                 ->filter()
-                ->map(fn($worker) => UserHelper::getFullName($worker['last_name'], $worker['first_name'], $user?->language_id))
+                ->map(fn($worker) => UserHelper::getFullName($worker['last_name'], $worker['first_name'], $user?->language_id, $translations))
                 ->toArray();
 
             $assignment->lead_and_supplementary_phc = array_merge($phcNames, $supplementaryPhcWorkerNames);
