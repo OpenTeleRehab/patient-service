@@ -64,6 +64,7 @@ Route::group(['middleware' => ['auth:api', 'user', 'verify.data.access']], funct
     Route::get('patient/list/for-phc-worker-remove', [PatientController::class, 'getPatientOfRemovePhcWorker'])->middleware('role:internal');
     Route::get('patient/list/data-for-phone-service', [PatientController::class, 'getPatientDataForPhoneService']); // Deprecated from phone service
     Route::get('patient/transfer', [PatientController::class, 'transfer']); // not used
+    Route::get('patient/profile', [PatientController::class, 'getProfile'])->middleware('role:mobile');
     Route::get('patient/profile/export', [PatientController::class, 'export'])->middleware('role:mobile');
     Route::get('patient/get-call-access-token', [PatientController::class, 'getCallAccessToken'])->middleware('role:mobile');
     Route::get('patient/count/by-phone-number', [PatientController::class, 'getPatientByPhone'])->middleware('role:internal');

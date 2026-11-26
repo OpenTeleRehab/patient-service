@@ -19,6 +19,7 @@ use App\Http\Resources\PatientListResource;
 use App\Http\Resources\PatientResource;
 use App\Http\Resources\UserChatResource;
 use App\Http\Resources\PatientListMobileResource;
+use App\Http\Resources\ProfileResource;
 use App\Models\Activity;
 use App\Models\AssistiveTechnology;
 use App\Models\Forwarder;
@@ -1430,6 +1431,17 @@ class PatientController extends Controller
         }
 
         return ['success' => true, 'message' => 'success_message.transfer_accept'];
+    }
+
+    /**
+     * The signed-in patient's profile, as the login returns it. The app reads its care team from it (the chat rooms it
+     * lists), which changes while the patient stays signed in, e.g. when a supplementary health worker is assigned.
+     *
+     * @return array
+     */
+    public function getProfile()
+    {
+        return ['success' => true, 'data' => new ProfileResource(Auth::user())];
     }
 
     /**
