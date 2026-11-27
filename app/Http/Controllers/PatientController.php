@@ -182,12 +182,10 @@ class PatientController extends Controller
                             });
                         }
                     } elseif ($filterObj->columnName === 'next_appointment' && $filterObj->value !== '') {
-                        $nexAppointment = date_create_from_format('d/m/Y', $filterObj->value);
                         $query->whereHas('appointments', function (Builder $query) use ($filterObj) {
-                            $query->where('start_date', '>', Carbon::now())
-                                ->limit(1);
-                        })->whereHas('appointments', function (Builder $query) use ($nexAppointment) {
-                            $query->whereDate('start_date', '=', date_format($nexAppointment, config('settings.defaultTimestampFormat')));
+                            $query->active()
+                                ->where('start_date', '>', Carbon::now())
+                                ->onDay($filterObj->value);
                         });
                     } elseif ($filterObj->columnName === 'transfer') {
                         $response = Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))

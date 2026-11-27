@@ -96,6 +96,7 @@ class PatientListResource extends JsonResource
                     ->orderBy('start_date')
                     ->count(),
                 'unread_appointment_count' => $this->unread_appointments_count,
+                'next_appointment' => $this->nextAppointment(Appointment::nextAppointmentFilter($request)),
             ]);
         }
 

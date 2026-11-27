@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Helpers\RocketChatHelper;
 use App\Jobs\SendAccountDisabledPush;
+use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\SoftDeletes;
@@ -271,6 +272,22 @@ class User extends Authenticatable implements OAuthenticatable
     public function appointments()
     {
         return $this->hasMany(Appointment::class, 'patient_id', 'id');
+    }
+
+    /**
+     * Next active upcoming appointment, limited to the given day (UTC start) when set.
+     *
+     * @param string|null $day
+     * @return \App\Models\Appointment|null
+     */
+    public function nextAppointment(?string $day = null)
+    {
+        return $this->appointments()
+            ->active()
+            ->where('start_date', '>', Carbon::now())
+            ->when($day, fn ($query) => $query->onDay($day))
+            ->orderBy('start_date')
+            ->first();
     }
 
     /**

@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Events\AppointmentEvent;
 use App\Helpers\TranslationHelper;
+use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -65,6 +66,44 @@ class Appointment extends Model
 
         return $query->whereNotIn('therapist_status', $inactiveStatuses)
             ->whereNotIn('patient_status', $inactiveStatuses);
+    }
+
+    /**
+     * Limit to appointments within 24 hours from a UTC start (the start of the viewer's local day).
+     *
+     * @param \Illuminate\Database\Eloquent\Builder $query
+     * @param string $utcStart Y-m-d H:i:s in UTC
+     * @return \Illuminate\Database\Eloquent\Builder
+     */
+    public function scopeOnDay(Builder $query, $utcStart): Builder
+    {
+        $start = Carbon::parse($utcStart, 'UTC');
+
+        return $query->where('start_date', '>=', $start)
+            ->where('start_date', '<', $start->copy()->addDay());
+    }
+
+    /**
+     * Value of the patient list's next_appointment filter (UTC start of the selected day), or null.
+     * Only that filter is decoded; the others are skipped.
+     *
+     * @param \Illuminate\Http\Request $request
+     * @return string|null
+     */
+    public static function nextAppointmentFilter($request): ?string
+    {
+        foreach ((array) $request->input('filters', []) as $filter) {
+            if (!is_string($filter) || !str_contains($filter, '"next_appointment"')) {
+                continue;
+            }
+
+            $filterObj = json_decode($filter);
+            if (($filterObj->columnName ?? null) === 'next_appointment') {
+                return ($filterObj->value ?? '') !== '' ? $filterObj->value : null;
+            }
+        }
+
+        return null;
     }
 
     /**
