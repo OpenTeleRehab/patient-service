@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources;
 
+use App\Models\Appointment;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -63,7 +64,7 @@ class PatientList2Resource extends JsonResource
                 'is_supplementary_phc_worker' => $this->isSupplementaryPhcWorker($this->supplementary_phc_workers),
                 'completed_percent' => $this->completed_percent,
                 'total_pain_threshold' => $this->total_pain_threshold,
-                'next_appointment' => $this->appointments()->where('start_date', '>', Carbon::now())->orderBy('start_date')->first(),
+                'next_appointment' => $this->nextAppointment(Appointment::nextAppointmentFilter($request)),
                 'appointments' => $this->appointments()->where('start_date', '>', Carbon::now())->orderBy('start_date')->get(),
                 'location' => $this->location,
             ]);
