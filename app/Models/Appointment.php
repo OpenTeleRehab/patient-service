@@ -265,7 +265,7 @@ class Appointment extends Model
 
         foreach ($devices as $device) {
             $fcmToken = $device['fcm_token'];
-            $fcmToken && event(new AppointmentEvent($fcmToken, $title, $appointment));
+            $fcmToken && event(new AppointmentEvent($fcmToken, $title, $appointment->start_date, $appointment->end_date));
         }
 
         return true;

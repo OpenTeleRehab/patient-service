@@ -167,19 +167,15 @@ class PatientController extends Controller
                         });
                     } elseif ($filterObj->columnName === 'secondary_therapist') {
                         if ($filterObj->value == User::SECONDARY_TERAPIST) {
-                            $query->where(function ($query) use ($therapist_id) {
-                                $query->whereJsonContains('secondary_therapists', intval($therapist_id));
-                            });
+                            $query->whereJsonContains('secondary_therapists', intval($therapist_id));
                         } else {
-                            $query->where(function ($query) use ($therapist_id) {
-                                $query->where('secondary_therapists',  'like', '%[]%');
-                            });
+                            $query->where('therapist_id', intval($therapist_id));
                         }
                     } elseif ($filterObj->columnName === 'supplementary_phc_worker') {
                         if ($filterObj->value == User::SUPPLEMENTARY_PHC_WORKER) {
-                            $query->where(function ($query) use ($phcWorkerId) {
-                                $query->whereJsonContains('supplementary_phc_workers', intval($phcWorkerId));
-                            });
+                            $query->whereJsonContains('supplementary_phc_workers', intval($phcWorkerId));
+                        } else {
+                            $query->where('phc_worker_id', intval($phcWorkerId));
                         }
                     } elseif ($filterObj->columnName === 'next_appointment' && $filterObj->value !== '') {
                         $query->whereHas('appointments', function (Builder $query) use ($filterObj) {

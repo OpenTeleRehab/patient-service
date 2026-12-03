@@ -33,6 +33,7 @@ class ReferralAssignmentController extends Controller
         $query = ReferralAssignment::where('status', ReferralAssignment::STATUS_INVITED)
             ->whereHas('referral')
             ->where('therapist_id', $user->therapist_user_id);
+        $referredBy = '';
 
         if (isset($data['search_value'])) {
             $query->whereHas('referral.patient', function ($q) use ($data) {
@@ -44,7 +45,7 @@ class ReferralAssignmentController extends Controller
 
         if (isset($data['filters'])) {
             $filters = $request->input('filters');
-            $query->where(function ($query) use ($filters) {
+            $query->where(function ($query) use ($filters, &$referredBy) {
                 foreach ($filters as $filter) {
                     $filterObj = json_decode($filter);
                     if ($filterObj->columnName === 'date_of_birth') {
@@ -68,6 +69,9 @@ class ReferralAssignmentController extends Controller
                         $query->whereHas('referral', function ($q) use ($filterObj) {
                             $q->where('request_reason', 'like', '%' . $filterObj->value . '%');
                         });
+                    } elseif ($filterObj->columnName === 'referred_by') {
+                        // Not a DB column: filtered below after referred_by is set.
+                        $referredBy = trim($filterObj->value);
                     } else {
                         $query->where($filterObj->columnName, 'like', '%' .  $filterObj->value . '%');
                     }
@@ -115,6 +119,14 @@ class ReferralAssignmentController extends Controller
 
             return $assignment;
         });
+
+        if ($referredBy !== '') {
+            $referralAssignments->setCollection(
+                $referralAssignments->getCollection()
+                    ->filter(fn($assignment) => mb_stripos($assignment->referred_by ?? '', $referredBy) !== false)
+                    ->values()
+            );
+        }
 
         return response()->json(['data' => ReferralAssignmentResource::collection($referralAssignments), 'info' => $info], 200);
     }

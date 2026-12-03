@@ -27,6 +27,7 @@ class ReferralController extends Controller
         $data = $request->all();
         $authUser = Auth::user();
         $query = Referral::where('to_clinic_id', $authUser?->clinic_id)->where('status', Referral::STATUS_INVITED);
+        $referredBy = '';
 
         if (isset($data['search_value'])) {
             $query->whereHas('patient', function ($q) use ($data) {
@@ -38,7 +39,7 @@ class ReferralController extends Controller
 
         if (isset($data['filters'])) {
             $filters = $request->input('filters');
-            $query->where(function ($query) use ($filters) {
+            $query->where(function ($query) use ($filters, &$referredBy) {
                 foreach ($filters as $filter) {
                     $filterObj = json_decode($filter);
                     if ($filterObj->columnName === 'date_of_birth') {
@@ -66,6 +67,9 @@ class ReferralController extends Controller
                         $query->whereHas('latestReferralAssignment', function ($q) use ($filterObj) {
                             $q->where('reason', 'like', '%' . $filterObj->value . '%');
                         });
+                    } elseif ($filterObj->columnName === 'referred_by') {
+                        // Not a DB column: filtered below after referred_by is set.
+                        $referredBy = trim($filterObj->value);
                     } else {
                         $query->where($filterObj->columnName, 'like', '%' .  $filterObj->value . '%');
                     }
@@ -115,6 +119,12 @@ class ReferralController extends Controller
 
             return $referral;
         });
+
+        if ($referredBy !== '') {
+            $mappedReferrals = $mappedReferrals
+                ->filter(fn($referral) => mb_stripos($referral->referred_by ?? '', $referredBy) !== false)
+                ->values();
+        }
 
         return response()->json(['data' => ReferralResource::collection($mappedReferrals), 'info' => $info], 200);
     }
