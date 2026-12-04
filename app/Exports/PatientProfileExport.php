@@ -41,7 +41,7 @@ class PatientProfileExport
     public function view(): View
     {
         $user = $this->user;
-        $translations = TranslationHelper::getTranslations();
+        $translations = TranslationHelper::getTranslations($user->language_id);
         $careTeam = $this->careTeamNames();
 
         return view('exports.patient_profile', [

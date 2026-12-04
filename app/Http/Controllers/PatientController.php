@@ -2,12 +2,9 @@
 
 namespace App\Http\Controllers;
 
-use App\Exports\PatientChatsExport;
-use App\Exports\PatientProfileExport;
-use App\Exports\TreatmentPlanExport;
+use App\Exports\PatientDataZip;
 use App\Helpers\CallTokenService;
 use App\Helpers\PatientExportHelper;
-use App\Helpers\PdfImageClient;
 use App\Helpers\RocketChatHelper;
 use App\Helpers\TherapistServiceHelper;
 use App\Helpers\TranslationHelper;
@@ -34,7 +31,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Carbon\Carbon;
-use Mpdf\Output\Destination;
 use App\Helpers\CryptHelper;
 use App\Models\Appointment;
 use OpenApi\Spec as OA;
@@ -1440,79 +1436,31 @@ class PatientController extends Controller
     }
 
     /**
+     * For installed app versions, which wait for the whole zip. Newer ones use PatientDataExportController.
+     *
      * @param \Illuminate\Http\Request $request
      *
      * @return \Symfony\Component\HttpFoundation\BinaryFileResponse|\Illuminate\Http\JsonResponse
-     * @throws \Mpdf\MpdfException
+     * @throws \Throwable
      */
     public function export(Request $request)
     {
         /** @var \App\Models\User $user */
         $user = Auth::user();
-        $timezone = PatientExportHelper::timezone($request->input('timezone'));
-        // The treatment plans' exercises, materials and questionnaires are fetched in this language.
-        $request['lang'] = $user->language_id;
-
-        $exportName = PatientExportHelper::zipName($user->last_name . '_' . $user->first_name) ?: $user->identity;
-        // Put everything in one root folder so extracting doesn't spill files into the current directory.
-        $root = $exportName . '/';
 
         // A file of its own per request: with one name per user, two exports at once (a retry, a second device)
         // overwrote each other, and the first to finish deleted the file the other was still sending.
         $fileName = tempnam(storage_path('app'), 'patient_data_');
-        $zip = new \ZipArchive();
 
-        if ($fileName === false || $zip->open($fileName, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
+        if ($fileName === false) {
             Log::error('Patient export: could not create the zip file for user ' . $user->id);
-            if ($fileName !== false) {
-                @unlink($fileName);
-            }
 
             return response()->json(['success' => false, 'message' => 'error.message.internal.server'], 500);
         }
 
-        $chatsExport = new PatientChatsExport($user, $timezone);
-        $isZipOpen = true;
+        (new PatientDataZip($user, PatientExportHelper::timezone($request->input('timezone'))))->writeTo($fileName);
 
-        try {
-            $patientProfileExport = new PatientProfileExport($user);
-            $zip->addFromString($root . 'profile.pdf', $patientProfileExport->Output('profile.pdf', Destination::STRING_RETURN));
-
-            $imageClient = new PdfImageClient();
-            foreach ($user->treatmentPlans()->get() as $treatmentPlan) {
-                $treatmentPlanExport = new TreatmentPlanExport($treatmentPlan, $request, true, $imageClient);
-                $zip->addFromString(
-                    $root . PatientExportHelper::zipName($treatmentPlan->name . '_' . $treatmentPlan->start_date->format('Y-m-d')) . '.pdf',
-                    $treatmentPlanExport->Output('treatment_plan.pdf', Destination::STRING_RETURN)
-                );
-            }
-
-            $chatsExport->addTo($zip, $root);
-
-            // A failed close() leaves the archive unusable (any further call throws ValueError), so it counts as closed
-            // either way. Its warning is silenced, as Laravel would turn it into an exception without the reason.
-            $isZipOpen = false;
-            if (!@$zip->close()) {
-                throw new \RuntimeException('Patient export: could not write the zip file: ' . (error_get_last()['message'] ?? 'unknown error'));
-            }
-        } catch (\Throwable $e) {
-            // Drop what was added, so the archive isn't written out when it's freed, then remove the file.
-            if ($isZipOpen) {
-                try {
-                    $zip->unchangeAll();
-                    @$zip->close();
-                } catch (\Throwable) {
-                    // The original error is the one to report.
-                }
-            }
-            @unlink($fileName);
-
-            throw $e;
-        } finally {
-            $chatsExport->deleteTemporaryFiles();
-        }
-
-        return response()->download($fileName, $exportName . '.zip')->deleteFileAfterSend();
+        return response()->download($fileName, PatientDataZip::name($user) . '.zip')->deleteFileAfterSend();
     }
 
     /**

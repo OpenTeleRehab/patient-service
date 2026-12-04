@@ -13,6 +13,7 @@ use App\Http\Controllers\FileController;
 use App\Http\Controllers\ForwarderController;
 use App\Http\Controllers\NotificationController;
 use App\Http\Controllers\PatientController;
+use App\Http\Controllers\PatientDataExportController;
 use App\Http\Controllers\ReferralAssignmentController;
 use App\Http\Controllers\RegistrationController;
 use App\Http\Controllers\ReportController;
@@ -66,6 +67,9 @@ Route::group(['middleware' => ['auth:api', 'user', 'verify.data.access']], funct
     Route::get('patient/transfer', [PatientController::class, 'transfer']); // not used
     Route::get('patient/profile', [PatientController::class, 'getProfile'])->middleware('role:mobile');
     Route::get('patient/profile/export', [PatientController::class, 'export'])->middleware('role:mobile');
+    Route::post('patient/data-export', [PatientDataExportController::class, 'store'])->middleware('role:mobile');
+    Route::get('patient/data-export/{id}', [PatientDataExportController::class, 'show'])->middleware('role:mobile');
+    Route::get('patient/data-export/{id}/download', [PatientDataExportController::class, 'download'])->middleware('role:mobile');
     Route::get('patient/get-call-access-token', [PatientController::class, 'getCallAccessToken'])->middleware('role:mobile');
     Route::get('patient/count/by-phone-number', [PatientController::class, 'getPatientByPhone'])->middleware('role:internal');
     Route::get('patient/list/get-raw-data', [PatientController::class, 'getPatientRawData'])->middleware('role:internal');

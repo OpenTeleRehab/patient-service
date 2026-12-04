@@ -77,7 +77,7 @@ class TreatmentPlanExport
             }
         }
 
-        $translations = TranslationHelper::getTranslations();
+        $translations = TranslationHelper::getTranslations($this->request->input('lang'));
         $activityData = TreatmentActivityHelper::getActivities($this->treatmentPlan, $this->request, true, true);
         $activities = array_map(function ($activity) use ($translations) {
             $activity['title'] ??= $translations['activity.no_longer_available'] ?? 'No longer available';
