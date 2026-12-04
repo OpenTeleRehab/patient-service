@@ -29,20 +29,27 @@ class ChatExport
     private $timezone;
 
     /**
+     * @var int|null $languageId
+     */
+    private $languageId;
+
+    /**
      * ProfileExport constructor.
      *
      * @param array $messages
      * @param array $patient
      * @param array $therapist
      * @param string $timezone
+     * @param int|null $languageId Used when no one is signed in.
      *
      */
-    public function __construct($messages, $patient, $therapist, $timezone)
+    public function __construct($messages, $patient, $therapist, $timezone, $languageId = null)
     {
         $this->messages = $messages;
         $this->patient = $patient;
         $this->therapist = $therapist;
         $this->timezone = $timezone;
+        $this->languageId = $languageId;
     }
 
     /**
@@ -55,7 +62,7 @@ class ChatExport
             'patient' => $this->patient,
             'therapist' => $this->therapist,
             'timezone' => $this->timezone,
-            'translations' => TranslationHelper::getTranslations(),
+            'translations' => TranslationHelper::getTranslations($this->languageId),
         ]);
     }
 

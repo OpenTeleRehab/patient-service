@@ -15,8 +15,9 @@ use Mpdf\Output\Destination;
 class PatientChatsExport
 {
     /**
-     * Seconds after which no more chats or attachments are fetched. The gateway drops the whole download at 300 s, so
-     * this leaves time to finish the request under way, render the PDFs and send the zip.
+     * Seconds after which no more chats or attachments are fetched, for an export built while the app waits. The gateway
+     * drops the whole download at 300 s, so this leaves time to finish the request under way, render the PDFs and send
+     * the zip.
      */
     const TIME_LIMIT = 180;
 
@@ -48,12 +49,13 @@ class PatientChatsExport
      *
      * @param \App\Models\User $user
      * @param string $timezone
+     * @param int $timeLimit In seconds
      */
-    public function __construct(User $user, $timezone)
+    public function __construct(User $user, $timezone, $timeLimit = self::TIME_LIMIT)
     {
         $this->user = $user;
         $this->timezone = $timezone;
-        $this->deadline = now()->getTimestamp() + self::TIME_LIMIT;
+        $this->deadline = now()->getTimestamp() + $timeLimit;
     }
 
     /**
@@ -114,7 +116,7 @@ class PatientChatsExport
             $messages = $this->addAttachments($zip, $root . $chatName . '/', $messages);
 
             try {
-                $chatExport = new ChatExport($messages, $patient, $therapist, $this->timezone);
+                $chatExport = new ChatExport($messages, $patient, $therapist, $this->timezone, $this->user->language_id);
                 $zip->addFromString($root . $chatName . '.pdf', $chatExport->Output($chatName . '.pdf', Destination::STRING_RETURN));
             } catch (\Throwable $e) {
                 report($e);
@@ -158,7 +160,7 @@ class PatientChatsExport
     {
         $zip->addFromString(
             $root . 'chats-unavailable.txt',
-            TranslationHelper::getTranslations()['user.download_my_data.chats_unavailable']
+            TranslationHelper::getTranslations($this->user->language_id)['user.download_my_data.chats_unavailable']
                 ?? 'Some or all of your chats could not be included in this download. Please try again later.'
         );
     }
