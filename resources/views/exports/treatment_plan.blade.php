@@ -225,9 +225,9 @@
                                     @foreach($question['answers'] as $answer)
                                         <div class="indent">
                                             @if($question['type'] === 'checkbox')
-                                                <input type="checkbox" {{ $questionAnswer && in_array($answer['id'], $questionAnswer['answer']) ? 'checked=checked' : '' }}>
+                                                <input type="checkbox" {{ $questionAnswer && in_array($answer['id'], (array) $questionAnswer['answer']) ? 'checked=checked' : '' }}>
                                             @else
-                                                <input type="radio" {{ $questionAnswer && $questionAnswer['answer'] === $answer['id'] ? 'checked=checked' : '' }}>
+                                                <input type="radio" {{ $questionAnswer && $questionAnswer['answer'] == $answer['id'] ? 'checked=checked' : '' }}>
                                             @endif
 
                                             <span>{{ $answer['description'] }}</span>

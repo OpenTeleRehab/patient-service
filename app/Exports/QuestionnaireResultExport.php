@@ -17,6 +17,11 @@ use App\Models\QuestionnaireAnswer;
 class QuestionnaireResultExport
 {
     /**
+     * Column O: A to N hold the patient, the treatment plan and the questionnaire's name.
+     */
+    const FIRST_QUESTION_COLUMN = 15;
+
+    /**
      * @var string $exportDirectoryName
      */
     protected static $exportDirectoryName = 'exports/';
@@ -163,7 +168,7 @@ class QuestionnaireResultExport
             $sheet->getColumnDimension('M')->setWidth(20);
             $sheet->getColumnDimension('N')->setWidth(20);
 
-            $colIndex = 14;
+            $colIndex = self::FIRST_QUESTION_COLUMN;
             foreach ($questions as $question) {
                 $endColIndex = self::getDynamicEndColIndex($colIndex, $question['type']);
                 // Convert numeric column index to Excel column letters
@@ -239,7 +244,7 @@ class QuestionnaireResultExport
                     $questionnaire['title'],
                 ];
 
-                $colIndex = 14;
+                $colIndex = self::FIRST_QUESTION_COLUMN;
                 $answerStartRow = $row;
                 $maxAnswerRow = $row;
                 foreach ($questions as $question) {
@@ -252,18 +257,18 @@ class QuestionnaireResultExport
                     }
 
                     if ($patientAnswer) {
-                        $answer = unserialize($patientAnswer);
+                        $answer = QuestionnaireAnswer::parseAnswer($patientAnswer);
                         $answerDescriptions = [];
                         $values = [];
                         $thresholds = [];
 
                         if ($question['type'] === QuestionnaireAnswer::QUESTIONNAIRE_TYPE_CHECKBOX) {
-                            $foundAnswers = array_filter($question['answers'], fn($questionAnswer) => in_array($questionAnswer['id'], $answer));
+                            $foundAnswers = array_filter($question['answers'], fn($questionAnswer) => in_array($questionAnswer['id'], (array) $answer));
                             $answerDescriptions = array_column($foundAnswers, 'description');
                             $values = array_column($foundAnswers, 'value');
                         } else if ($question['type'] === QuestionnaireAnswer::QUESTIONNAIRE_TYPE_MULTIPLE) {
-                            $foundAnswer = current(array_filter($question['answers'], fn($questionAnswer) => $questionAnswer['id'] === $answer));
-                            $answerDescriptions[] = $foundAnswer['description'];
+                            $foundAnswer = current(array_filter($question['answers'], fn($questionAnswer) => $questionAnswer['id'] == $answer));
+                            $answerDescriptions[] = $foundAnswer['description'] ?? '';
                             $values[] = $foundAnswer['value'] ?? '';
                         } else if ($question['type'] === QuestionnaireAnswer::QUESTIONNAIRE_TYPE_OPEN_NUMBER) {
                             $foundAnswer = current(array_filter($question['answers'], fn($questionAnswer) => $questionAnswer['question_id'] === $question['id']));

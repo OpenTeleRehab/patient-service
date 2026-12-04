@@ -226,7 +226,7 @@ class TreatmentActivityHelper
                         'id' => $answer->question_id,
                         'title' => '',
                         'file' => null,
-                        'type' => is_string(unserialize($answer->answer))
+                        'type' => is_string(QuestionnaireAnswer::parseAnswer($answer->answer))
                             ? QuestionnaireAnswer::QUESTIONNAIRE_TYPE_OPEN_TEXT
                             : QuestionnaireAnswer::QUESTIONNAIRE_TYPE_CHECKBOX,
                         'answers' => [],

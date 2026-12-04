@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources;
 
+use App\Models\QuestionnaireAnswer;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 class QuestionnaireAnswerResource extends JsonResource
@@ -18,7 +19,7 @@ class QuestionnaireAnswerResource extends JsonResource
             'id' => $this->id,
             'activity_id' => $this->activity_id,
             'question_id' => $this->question_id,
-            'answer' => unserialize($this->answer),
+            'answer' => QuestionnaireAnswer::parseAnswer($this->answer),
         ];
     }
 }
