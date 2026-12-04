@@ -6,6 +6,7 @@ use App\Http\Resources\QuestionnaireAnswerResource;
 use App\Models\Activity;
 use App\Models\Forwarder;
 use App\Models\Goal;
+use App\Models\QuestionnaireAnswer;
 use App\Models\TreatmentPlan;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
@@ -18,10 +19,13 @@ class TreatmentActivityHelper
      * @param \App\Models\TreatmentPlan $treatmentPlan
      * @param \Illuminate\Http\Request $request
      * @param false $includedGoals
+     * @param bool $isExport An export is a record of the plan, so nothing may be left out of it unnoticed: it fails when
+     *                       the library can't be read, and keeps activities whose library item was deleted.
      *
      * @return array
+     * @throws \Illuminate\Http\Client\RequestException
      */
-    public static function getActivities(TreatmentPlan $treatmentPlan, Request $request, $includedGoals = false)
+    public static function getActivities(TreatmentPlan $treatmentPlan, Request $request, $includedGoals = false, $isExport = false)
     {
         $result = [];
         $activities = $treatmentPlan->activities->sortBy(function ($activity) {
@@ -50,7 +54,7 @@ class TreatmentActivityHelper
             $response = Http::withToken($access_token)->get(env('ADMIN_SERVICE_URL') . '/exercise/list/by-ids', [
                 'exercise_ids' => $exerciseIds->toArray(),
                 'lang' => $request->input('lang')
-            ]);
+            ])->throwIf($isExport);
 
             if (!empty($response) && $response->successful()) {
                 $exercises = $response->json()['data'];
@@ -61,7 +65,7 @@ class TreatmentActivityHelper
             $response = Http::withToken($access_token)->get(env('ADMIN_SERVICE_URL') . '/education-material/list/by-ids', [
                 'material_ids' => $materialIds->toArray(),
                 'lang' => $request->input('lang')
-            ]);
+            ])->throwIf($isExport);
 
             if (!empty($response) && $response->successful()) {
                 $materials = $response->json()['data'];
@@ -72,7 +76,7 @@ class TreatmentActivityHelper
             $response = Http::withToken($access_token)->get(env('ADMIN_SERVICE_URL') . '/questionnaire/list/by-ids', [
                 'questionnaire_ids' => $questionnaireIds->toArray(),
                 'lang' => $request->input('lang')
-            ]);
+            ])->throwIf($isExport);
 
             if (!empty($response) && $response->successful()) {
                 $questionnaires = $response->json()['data'];
@@ -105,6 +109,10 @@ class TreatmentActivityHelper
                         'treatment_plan_id' => $activity->treatment_plan_id,
                     ];
                 }
+            }
+
+            if (empty($activityObj) && $isExport) {
+                $activityObj = self::getDeletedItem($activity);
             }
 
             // A row with nothing to show (a library item gone, a goal row that isn't a rating) still counts for the
@@ -192,6 +200,41 @@ class TreatmentActivityHelper
                 'materials' => $materials,
                 'questionnaires' => $questionnaires
             ]];
+    }
+
+    /**
+     * Stands in for a library item that was deleted for good (e.g. a therapist's own, along with their account), so the
+     * patient's results are still exported. It has no title: that's for the export to translate.
+     *
+     * @param \App\Models\Activity $activity
+     *
+     * @return array|null
+     */
+    private static function getDeletedItem(Activity $activity)
+    {
+        switch ($activity->type) {
+            case Activity::ACTIVITY_TYPE_EXERCISE:
+                return ['title' => null, 'files' => [], 'sets' => 0, 'reps' => 0, 'additional_fields' => []];
+            case Activity::ACTIVITY_TYPE_MATERIAL:
+                return ['title' => null, 'file' => null];
+            case Activity::ACTIVITY_TYPE_QUESTIONNAIRE:
+                return [
+                    'title' => null,
+                    'description' => '',
+                    // Typed answers can still be shown. Chosen ones are only ids of options that went with the questionnaire.
+                    'questions' => $activity->answers->map(fn ($answer) => [
+                        'id' => $answer->question_id,
+                        'title' => '',
+                        'file' => null,
+                        'type' => is_string(unserialize($answer->answer))
+                            ? QuestionnaireAnswer::QUESTIONNAIRE_TYPE_OPEN_TEXT
+                            : QuestionnaireAnswer::QUESTIONNAIRE_TYPE_CHECKBOX,
+                        'answers' => [],
+                    ])->all(),
+                ];
+            default:
+                return null;
+        }
     }
 
     /**

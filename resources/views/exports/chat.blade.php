@@ -25,6 +25,8 @@
 
 <h1>{{ $translations['chat_message.history'] ?? 'User Chat/Video Call History' }}</h1>
 
+{{-- mPDF keeps a whole table in memory until it ends: a single one of 10000 messages needed more than PHP may use --}}
+@foreach (array_chunk($messages, 500) ?: [[]] as $tableMessages)
 <table>
     <thead>
         <tr>
@@ -35,7 +37,7 @@
     </thead>
 
     <tbody>
-        @foreach ($messages as $message)
+        @foreach ($tableMessages as $message)
             <tr>
                 <th scope="row" align="left">{{ ($message['u']['username'] ?? null) === $patient['username'] ? $patient['name'] : $therapist['name'] }}</th>
                 <td align="left">
@@ -46,7 +48,15 @@
                             {{ \App\Models\Message::getCallDuration($message['ts'], $message['editedAt']) }}
                         @endif
                     @elseif (isset($message['file']))
-                        {{ $message['file']['name'] }}
+                        {{ $message['file']['name'] ?? $message['file']['_id'] }}
+                        @if (!empty($message['file']['is_missing']))
+                            ({{ $translations['chat_attachment.download_failed'] ?? 'This file could not be downloaded' }})
+                        @endif
+                        @php($caption = ($message['attachments'][0]['description'] ?? '') ?: ($message['attachments'][0]['image_alt'] ?? ''))
+                        @if ($caption)
+                            <br>
+                            {{ $caption }}
+                        @endif
                     @else
                         {{ $msg }}
                     @endif
@@ -57,3 +67,4 @@
         @endforeach
     </tbody>
 </table>
+@endforeach

@@ -51,13 +51,14 @@ class PatientExportHelper
      * they're named by username rather than failing the patient's whole export.
      *
      * @param string $username
+     * @param int|null $deadline Unix timestamp the lookup should be done by.
      *
      * @return array
      */
-    public static function chatPartner($username)
+    public static function chatPartner($username, $deadline = null)
     {
         try {
-            $user = RocketChatHelper::getUser($username);
+            $user = RocketChatHelper::getUser($username, $deadline);
         } catch (RequestException $e) {
             Log::warning('Patient export: chat user ' . $username . ' not found: ' . $e->getMessage());
             $user = null;
@@ -71,14 +72,14 @@ class PatientExportHelper
 
     /**
      * Streams a chat attachment to a temporary file. The admin login goes in headers: in the query string it ended
-     * up in Rocket.Chat's and proxies' access logs. The time limit covers the whole transfer, so it leaves a 32 MB
-     * upload room on a slow link while staying under the gateway's 300 s; connecting gets 10 s.
+     * up in Rocket.Chat's and proxies' access logs. The time limit covers the whole transfer; connecting gets 10 s.
      *
      * @param string $fileId
+     * @param int $timeout In seconds, at least 1: 0 would mean no limit.
      *
      * @return string|null The temporary file, or null when it couldn't be downloaded.
      */
-    public static function downloadChatFile($fileId)
+    public static function downloadChatFile($fileId, $timeout)
     {
         $path = tempnam(sys_get_temp_dir(), 'chat_file_');
         if ($path === false) {
@@ -91,7 +92,7 @@ class PatientExportHelper
                 'X-Auth-Token' => config('services.rocket_chat.admin_auth_token'),
             ])
                 ->connectTimeout(10)
-                ->timeout(240)
+                ->timeout($timeout)
                 ->sink($path)
                 ->get(config('services.rocket_chat.url') . '/file-upload/' . rawurlencode($fileId) . '/' . rawurlencode($fileId));
 

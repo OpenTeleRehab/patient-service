@@ -2,11 +2,12 @@
 
 namespace App\Http\Controllers;
 
-use App\Exports\ChatExport;
+use App\Exports\PatientChatsExport;
 use App\Exports\PatientProfileExport;
 use App\Exports\TreatmentPlanExport;
 use App\Helpers\CallTokenService;
 use App\Helpers\PatientExportHelper;
+use App\Helpers\PdfImageClient;
 use App\Helpers\RocketChatHelper;
 use App\Helpers\TherapistServiceHelper;
 use App\Helpers\TranslationHelper;
@@ -1449,6 +1450,8 @@ class PatientController extends Controller
         /** @var \App\Models\User $user */
         $user = Auth::user();
         $timezone = PatientExportHelper::timezone($request->input('timezone'));
+        // The treatment plans' exercises, materials and questionnaires are fetched in this language.
+        $request['lang'] = $user->language_id;
 
         $exportName = PatientExportHelper::zipName($user->last_name . '_' . $user->first_name) ?: $user->identity;
         // Put everything in one root folder so extracting doesn't spill files into the current directory.
@@ -1468,63 +1471,23 @@ class PatientController extends Controller
             return response()->json(['success' => false, 'message' => 'error.message.internal.server'], 500);
         }
 
-        // Attachments are streamed to disk and added from there: ZipArchive holds added strings in memory until
-        // close(), and a chat with videos ran out of memory. addFile() reads them at close(), so they're kept until then.
-        $attachmentFiles = [];
+        $chatsExport = new PatientChatsExport($user, $timezone);
         $isZipOpen = true;
 
         try {
             $patientProfileExport = new PatientProfileExport($user);
             $zip->addFromString($root . 'profile.pdf', $patientProfileExport->Output('profile.pdf', Destination::STRING_RETURN));
 
+            $imageClient = new PdfImageClient();
             foreach ($user->treatmentPlans()->get() as $treatmentPlan) {
-                $treatmentPlanExport = new TreatmentPlanExport($treatmentPlan, $request);
+                $treatmentPlanExport = new TreatmentPlanExport($treatmentPlan, $request, true, $imageClient);
                 $zip->addFromString(
                     $root . PatientExportHelper::zipName($treatmentPlan->name . '_' . $treatmentPlan->start_date->format('Y-m-d')) . '.pdf',
                     $treatmentPlanExport->Output('treatment_plan.pdf', Destination::STRING_RETURN)
                 );
             }
 
-            // Use the rooms from Rocket.Chat: users.chat_rooms can miss rooms (e.g. after a transfer).
-            $patient = RocketChatHelper::getUser($user->identity);
-            foreach (RocketChatHelper::getDirectRooms($user) as $room) {
-                $therapistUsername = collect($room['usernames'] ?? [])->first(fn ($username) => $username !== $user->identity);
-                if (!$therapistUsername) {
-                    continue;
-                }
-
-                $messages = RocketChatHelper::getMessages($user, $room['_id']);
-                $therapist = PatientExportHelper::chatPartner($therapistUsername);
-
-                $chatName = 'chat-' . strtolower(str_replace(' ', '-', PatientExportHelper::zipName($therapist['name'])));
-                if ($zip->locateName($root . $chatName . '.pdf') !== false) {
-                    // Two therapists can share a name; don't overwrite the earlier chat.
-                    $chatName .= '-' . strtolower($therapistUsername);
-                }
-
-                // Attachments of each chat go into a folder named after the chat PDF.
-                foreach ($messages as $message) {
-                    if (!isset($message['file'])) {
-                        continue;
-                    }
-
-                    $downloadedFile = PatientExportHelper::downloadChatFile($message['file']['_id']);
-                    if ($downloadedFile === null) {
-                        continue;
-                    }
-
-                    $attachmentFiles[] = $downloadedFile;
-                    $attachmentName = PatientExportHelper::zipName($message['file']['name'] ?? '') ?: $message['file']['_id'];
-                    $attachment = $root . $chatName . '/' . $attachmentName;
-                    if ($zip->locateName($attachment) !== false) {
-                        $attachment = $root . $chatName . '/' . $message['file']['_id'] . '_' . $attachmentName;
-                    }
-                    $zip->addFile($downloadedFile, $attachment);
-                }
-
-                $chatExport = new ChatExport($messages, $patient, $therapist, $timezone);
-                $zip->addFromString($root . $chatName . '.pdf', $chatExport->Output($chatName . '.pdf', Destination::STRING_RETURN));
-            }
+            $chatsExport->addTo($zip, $root);
 
             // A failed close() leaves the archive unusable (any further call throws ValueError), so it counts as closed
             // either way. Its warning is silenced, as Laravel would turn it into an exception without the reason.
@@ -1546,9 +1509,7 @@ class PatientController extends Controller
 
             throw $e;
         } finally {
-            foreach ($attachmentFiles as $attachmentFile) {
-                @unlink($attachmentFile);
-            }
+            $chatsExport->deleteTemporaryFiles();
         }
 
         return response()->download($fileName, $exportName . '.zip')->deleteFileAfterSend();

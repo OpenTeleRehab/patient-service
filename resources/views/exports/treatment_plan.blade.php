@@ -118,7 +118,7 @@
                             <h4>{{ $activity['title'] }}</h4>
 
                             @if($activity['file'])
-                                <span>{{ $translations[$activity['file']['fileGroupType']] }}</span>
+                                <span>{{ $translations[$activity['file']['fileGroupType']] ?? '' }}</span>
                             @endif
                         @endif
 
@@ -213,10 +213,10 @@
                                     @if($question['answers'])
                                         @foreach($question['answers'] as $answer)
                                             @if($question['type'] === 'open-number' && $answer['value'] && !$isPatient)
-                                                <div class="text-warning">{{$translations['question.answer_value']}}: {{$answer['value']}}</div>
+                                                <div class="text-warning">{{ $translations['question.answer_value'] ?? 'Value' }}: {{$answer['value']}}</div>
                                             @endif
                                             @if($question['type'] === 'open-number' && $answer['threshold'] && !$isPatient)
-                                                <div class="text-danger">{{$translations['question.answer_threshold']}}: {{$answer['threshold']}}</div>
+                                                <div class="text-danger">{{ $translations['question.answer_threshold'] ?? 'Threshold' }}: {{$answer['threshold']}}</div>
                                             @endif
                                         @endforeach
                                     @endif
@@ -232,7 +232,7 @@
 
                                             <span>{{ $answer['description'] }}</span>
                                             @if($answer['value'] && !$isPatient)
-                                                <span class="text-warning">{{$translations['question.answer_value']}}: {{$answer['value']}}</span>
+                                                <span class="text-warning">{{ $translations['question.answer_value'] ?? 'Value' }}: {{$answer['value']}}</span>
                                             @endif
                                         </div>
                                     @endforeach
@@ -240,7 +240,7 @@
                             </div>
                         @endforeach
                         @if (!$isPatient)
-                            <h4>{{ $translations['questionnaire.total_score'] }}: {{ $activity['score'] }}</h4>
+                            <h4>{{ $translations['questionnaire.total_score'] ?? 'Total score' }}: {{ $activity['score'] }}</h4>
                         @endif
                     @endif
 
