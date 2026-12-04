@@ -51,5 +51,29 @@
             <th align="left">{{ $translations['phone.number'] ?? 'Mobile Number' }}</th>
             <td colspan="2">+{{ $user->phone }}</td>
         </tr>
+        <tr>
+            <th align="left">{{ $translations['common.language'] ?? 'Language' }}</th>
+            <td colspan="2">{{ $language }}</td>
+        </tr>
+        <tr>
+            <th align="left">{{ $translations['phc.patient.location'] ?? 'Location' }}</th>
+            <td colspan="2">{{ $translations['phc.patient.location.' . $user->location] ?? '' }}</td>
+        </tr>
+        <tr>
+            <th align="left">{{ $translations['common.clinic'] ?? 'Rehab Service' }}</th>
+            <td colspan="2">{{ $clinic }}</td>
+        </tr>
+        <tr>
+            <th align="left">{{ $translations['phc.patient.phc_service'] ?? 'PHC Service' }}</th>
+            <td colspan="2">{{ $phcService }}</td>
+        </tr>
+        <tr>
+            <th align="left">{{ $translations['common.therapists'] ?? 'Therapists' }}</th>
+            <td colspan="2">{{ $therapists }}</td>
+        </tr>
+        <tr>
+            <th align="left">{{ $translations['common.phc_workers'] ?? 'Healthcare Workers' }}</th>
+            <td colspan="2">{{ $phcWorkers }}</td>
+        </tr>
     </tbody>
 </table>
