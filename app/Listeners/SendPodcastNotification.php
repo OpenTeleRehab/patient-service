@@ -74,6 +74,15 @@ class SendPodcastNotification
                     ],
                 ]
             ];
+
+            // The room the app opens when the notification is tapped. Never add a `body` here: store versions of the
+            // old app take a push whose data has one as an incoming call.
+            if (filled($event->rid)) {
+                $message['data'] = [
+                    'event_type' => 'chat_message',
+                    'rid' => (string) $event->rid,
+                ];
+            }
         }
 
         $this->sendFcm($message);
