@@ -211,7 +211,15 @@ class User extends Authenticatable implements OAuthenticatable
                 Log::error($e->getMessage());
             }
 
-            if ($user->wasChanged('enabled') && !$user->enabled) {
+            // The patient signs in with their phone number: a new one ends their sessions like a deactivation does.
+            // An emptied number is a delete, which pushes once it's done.
+            $phoneChanged = $user->wasChanged('phone') && $user->phone !== '';
+
+            if ($phoneChanged) {
+                $user->tokens()->delete();
+            }
+
+            if (($user->wasChanged('enabled') && !$user->enabled) || $phoneChanged) {
                 $user->sendAccountDisabledPush();
             }
         });
