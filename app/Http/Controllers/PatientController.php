@@ -2,8 +2,10 @@
 
 namespace App\Http\Controllers;
 
+use App\Exceptions\PhoneServiceException;
 use App\Exports\PatientDataZip;
 use App\Helpers\CallTokenService;
+use App\Helpers\PhoneHelper;
 use App\Helpers\PatientExportHelper;
 use App\Helpers\RocketChatHelper;
 use App\Helpers\TherapistServiceHelper;
@@ -476,7 +478,6 @@ class PatientController extends Controller
     )]
     public function store(Request  $request)
     {
-        DB::beginTransaction();
         $data = $request->all();
         $authUser = Auth::user();
         $dateOfBirth = null;
@@ -485,11 +486,20 @@ class PatientController extends Controller
             $dateOfBirth = date_format($dateOfBirth, config('settings.defaultTimestampFormat'));
         }
 
-        $countUserByPhone = User::where('phone', $data['phone'])->count();
-        if ($countUserByPhone > 0) {
-            return abort(409, 'error_message.phone_exists');
+        if (empty($data['phone'])) {
+            return response()->json(['success' => false, 'message' => 'error.phone'], 422);
         }
 
+        try {
+            if (app(PhoneHelper::class)->isTakenByAnotherPatient($request, $data['phone'])) {
+                return response()->json(['success' => false, 'message' => 'error_message.phone_exists'], 409);
+            }
+        } catch (PhoneServiceException $e) {
+            Log::error('Cannot check the phone of a new patient', ['error' => $e->getMessage()]);
+            return response()->json(['success' => false, 'message' => 'error_message.user_add'], 503);
+        }
+
+        DB::beginTransaction();
         $user = User::create([
             'therapist_id' => $authUser->user_type === User::GROUP_THERAPIST ? $authUser->therapist_user_id : null,
             'phone' => $data['phone'],
@@ -527,19 +537,14 @@ class PatientController extends Controller
             return ['success' => false, 'message' => 'error_message.organization_not_found'];
         }
 
-        // Add to phone service db.
-        Http::post(env('PHONE_SERVICE_URL') . '/phone', [
-            'phone' => $data['phone'],
-            'org_name' => $organization['name'],
-            'patient_api_url' => env('PHONE_SERVICE_PATIENT_API_URL'),
-            'admin_api_url' => env('PHONE_SERVICE_ADMIN_API_URL'),
-            'therapist_api_url' => env('PHONE_SERVICE_THERAPIST_API_URL'),
-            'chat_api_url' => env('PHONE_SERVICE_CHAT_API_URL'),
-            'chat_websocket_url' => env('PHONE_SERVICE_CHAT_WEBSOCKET_URL'),
-            'clinic_id' => $authUser?->phc_service_id ?: $authUser?->clinic_id,
-            'service_type' => $authUser->user_type === User::GROUP_PHC_WORKER ? User::PHC_SERVICE : User::REHAB_SERVICE,
-            'sub_domain' => $organization['sub_domain_name'],
-        ]);
+        // The patient app finds the patient by their phone in the phone service: they cannot sign in without it.
+        try {
+            app(PhoneHelper::class)->addToPhoneService($user, $data['phone'], $organization);
+        } catch (PhoneServiceException $e) {
+            DB::rollBack();
+            Log::error('Cannot add a new patient to the phone service', ['error' => $e->getMessage()]);
+            return ['success' => false, 'message' => 'error_message.user_add'];
+        }
 
         // Create unique identity.
         $clinicIdentity = $data['clinic_identity'] ?? '';
@@ -683,15 +688,12 @@ class PatientController extends Controller
                 $dataUpdate['location'] = $data['location'];
             }
 
-            if (isset($data['phone'])) {
-                $phoneExist = User::where('phone', $data['phone'])
-                    ->whereNotIn('id', [$id])
-                    ->first();
+            if (isset($data['phone']) && $data['phone'] === '') {
+                return response()->json(['success' => false, 'message' => 'error.phone'], 422);
+            }
 
-                if ($phoneExist) {
-                    // Todo: message will be replaced.
-                    return abort(409, 'error_message.phone_exists');
-                }
+            if (isset($data['phone']) && app(PhoneHelper::class)->isTakenByAnotherPatient($request, $data['phone'], $user->id)) {
+                return response()->json(['success' => false, 'message' => 'error_message.phone_exists'], 409);
             }
 
             if (isset($data['dial_code'])) {
@@ -775,23 +777,11 @@ class PatientController extends Controller
                 $this->handOverToLead($user, array_diff($user->supplementary_phc_workers ?? [], $data['supplementary_phc_workers']), $user->phc_worker_id);
             }
 
-            // Update phone in phone service.
-            if (isset($data['phone'])) {
-                $response = Http::get(env('PHONE_SERVICE_URL') . '/get-phone-by-org', [
-                    'sub_domain' => env('APP_NAME'),
-                    'phone' => $user->phone,
-                ]);
-
-                if (!empty($response['data']) && $response->successful()) {
-                    $phone = $response->json()['data'];
-                    Http::put(env('PHONE_SERVICE_URL') . '/phone/' . $phone['id'], [
-                        'phone' => $data['phone'],
-                    ]);
-                }
-            }
-
             $dataUpdate['chat_rooms'] = $user->chat_rooms;
-            $user->update($dataUpdate);
+            app(PhoneHelper::class)->updatePatient($user, $dataUpdate);
+        } catch (PhoneServiceException $e) {
+            Log::error('Cannot change the phone of a patient', ['patient_id' => $id, 'error' => $e->getMessage()]);
+            return response()->json(['success' => false, 'message' => 'error_message.user_update'], 503);
         } catch (\Exception $e) {
             return ['success' => false, 'message' => $e->getMessage()];
         }
@@ -1486,23 +1476,27 @@ class PatientController extends Controller
     }
 
     /**
+     * Counts the other patients of this service with the phone. With `everywhere`, it answers 1 when the phone is
+     * taken in any patient service or organization, and patientId is of this service.
+     *
      * @param Request $request
-     * @return int
+     * @return int|\Illuminate\Http\JsonResponse
      */
     public function getPatientByPhone(Request $request)
     {
-        $phone = $request->input('phone');
-        $patientId = $request->input('patientId');
-        if ($patientId) {
-            $patient = User::where('phone', $phone)->whereNotIn('id', [$patientId])
-                ->count();
-        } else {
-            $patient = User::where('phone', $phone)
-                ->count();
+        $phone = (string) $request->input('phone');
+        $patientId = $request->input('patientId') ? (int) $request->input('patientId') : null;
+
+        if (!$request->boolean('everywhere')) {
+            return app(PhoneHelper::class)->countInThisService($phone, $patientId);
         }
 
-
-        return $patient ? $patient : 0;
+        try {
+            return app(PhoneHelper::class)->isTakenByAnotherPatient($request, $phone, $patientId) ? 1 : 0;
+        } catch (PhoneServiceException $e) {
+            Log::error('Cannot check the phone of a patient', ['error' => $e->getMessage()]);
+            return response()->json(['success' => false], 503);
+        }
     }
 
     /**
