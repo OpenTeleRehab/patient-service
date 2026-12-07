@@ -1711,6 +1711,10 @@ class PatientController extends Controller
             $query->where('clinic_id', $data['clinic']);
         }
 
+        if (isset($data['phc_service'])) {
+            $query->where('phc_service_id', $data['phc_service']);
+        }
+
         if (isset($data['search_value'])) {
             $query->where(function ($query) use ($data) {
                 $query->where('identity', 'like', '%' . $data['search_value'] . '%');
@@ -1729,6 +1733,8 @@ class PatientController extends Controller
                         $query->where('clinic_id', $filterObj->value);
                     } elseif ($filterObj->columnName === 'country' && $filterObj->value !== '') {
                         $query->where('country_id', $filterObj->value);
+                    } elseif ($filterObj->columnName === 'phc_service' && $filterObj->value !== '') {
+                        $query->where('phc_service_id', $filterObj->value);
                     } elseif ($filterObj->columnName === 'treatment_status') {
                         if ($filterObj->value == User::FINISHED_TREATMENT_PLAN) {
                             $query->whereHas('treatmentPlans', function (Builder $query) {
