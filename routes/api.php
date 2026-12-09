@@ -55,7 +55,7 @@ Route::group(['middleware' => ['auth:api', 'user', 'verify.data.access']], funct
     // Patients
     Route::get('patient/id/{patient_id}', [PatientController::class, 'getById'])->middleware('role:internal');
     Route::get('patient/list/by-ids', [PatientController::class, 'getByIds'])->middleware('role:internal');
-    Route::get('patient/list/global', [PatientController::class, 'getPatientsForGlobalData'])->middleware('role:internal');
+    Route::get('patient/list/for-global-admin', [PatientController::class, 'getPatientsForGlobalAdmin'])->middleware('role:internal');
     Route::get('patient/list/by-therapist-id', [PatientController::class, 'getByTherapistId'])->middleware('role:internal');
     Route::get('patient/list/by-therapist-ids', [PatientController::class, 'getByTherapistIds'])->middleware('role:internal');
     Route::get('patient/list/by-phc-worker-ids', [PatientController::class, 'getByPhcWorkerIds'])->middleware('role:internal');
@@ -110,7 +110,6 @@ Route::group(['middleware' => ['auth:api', 'user', 'verify.data.access']], funct
     Route::get('treatment-plan/export/{treatment_plan_id}', [TreatmentPlanController::class, 'export'])->middleware('role:internal');
     Route::get('treatment-plan/get-used-disease', [TreatmentPlanController::class, 'getUsedDisease'])->middleware('role:internal');
     Route::get('treatment-plan/get-used-health-condition', [TreatmentPlanController::class, 'getUsedHealthCondition'])->middleware('role:internal');
-    Route::get('treatment-plan/list/global', [TreatmentPlanController::class, 'getTreatmentPlanForGlobalData'])->middleware('role:internal');
 
     Route::get('patient-treatment-plan/get-treatment-plan-detail', [TreatmentPlanController::class, 'getActivities'])->middleware('role:internal');
     Route::apiResource('patient-treatment-plan', TreatmentPlanController::class)->parameters(['patient-treatment-plan' => 'treatment_plan_id'])->middleware('role:internal');

@@ -49,7 +49,8 @@ class DataCleanUpController extends Controller
         ];
 
         $column = $entityColumnMap[$entityName];
-        $query = User::where($column, $entityId);
+        // Include soft-deleted patients, as the admin patient list and the deletion job do
+        $query = User::withTrashed()->where($column, $entityId);
 
         // Get number of rehab service patients excluding the referral patients
         if ($entityName === 'rehab_service') {

@@ -1633,27 +1633,142 @@ class PatientController extends Controller
     }
 
     /**
+     * Patient list for the admin portal's global patient page, read live from this service's database.
+     *
+     * Called by admin-service, which merges the results of the global and VN patient services.
+     * - Without `ids`: returns the total and the `id`/`identity` of the first `limit` matching patients, ordered by identity.
+     * - With `ids`: returns those patients with their treatment plan summary.
+     *
      * @param Request $request
-     * @return \Illuminate\Support\Collection
+     * @return array
      */
-    public function getPatientsForGlobalData(Request $request)
+    public function getPatientsForGlobalAdmin(Request $request)
     {
-        $yesterday = Carbon::yesterday();
-        if ($request->has('all')) {
-            $users = User::where('email', '!=', env('KEYCLOAK_BACKEND_USERNAME'))
-                ->orWhereNull('email')
-                ->withTrashed()
-                ->get();
-        } else {
-            $users = User::where('email', '!=', env('KEYCLOAK_BACKEND_USERNAME'))
-                ->orWhereNull('email')
-                ->whereDate('updated_at', '>=', $yesterday->startOfDay())
-                ->whereDate('updated_at', '<=', $yesterday->endOfDay())
-                ->withTrashed()
-                ->get();
+        $query = User::withTrashed()
+            ->where(function ($query) {
+                $query->where('email', '!=', env('KEYCLOAK_BACKEND_USERNAME'))->orWhereNull('email');
+            })
+            ->reorder('identity')
+            ->orderBy('id');
+
+        if ($request->filled('ids')) {
+            $patients = $query->whereIn('id', (array) $request->input('ids'))->with('treatmentPlans')->get();
+
+            return ['success' => true, 'data' => $patients->map(fn ($patient) => self::globalAdminPatientData($patient))->values()];
         }
 
-        return $users;
+        foreach (['country_id', 'clinic_id', 'phc_service_id', 'gender'] as $column) {
+            if ($request->filled($column)) {
+                $query->where($column, $request->input($column));
+            }
+        }
+
+        // Each location scope is "clinic in [...] OR PHC service in [...]"; all scopes must match.
+        foreach ((array) $request->input('location_scopes', []) as $scope) {
+            $clinicIds = $scope['clinic_ids'] ?? [];
+            $phcServiceIds = $scope['phc_service_ids'] ?? [];
+            $query->where(function ($query) use ($clinicIds, $phcServiceIds) {
+                $query->whereIn('clinic_id', $clinicIds)->orWhereIn('phc_service_id', $phcServiceIds);
+            });
+        }
+
+        if ($request->filled('identity')) {
+            $query->where('identity', 'like', '%' . $request->input('identity') . '%');
+        }
+
+        if ($request->filled('search_value')) {
+            $searchValue = $request->input('search_value');
+            $query->where(function ($query) use ($searchValue, $request) {
+                $query->where('identity', 'like', '%' . $searchValue . '%');
+                if (!$request->boolean('search_identity_only')) {
+                    $query->orWhereHas('treatmentPlans', function (Builder $query) use ($searchValue) {
+                        $query->where('name', 'like', '%' . $searchValue . '%');
+                    });
+                }
+            });
+        }
+
+        if ($request->filled('age')) {
+            $value = $request->input('age');
+            $query->where(function ($query) use ($value) {
+                $query->orWhereRaw('YEAR(CURDATE()) - YEAR(date_of_birth) = ?', [$value])
+                    ->orWhereRaw('(YEAR(CURDATE()) = YEAR(date_of_birth) AND MONTH(CURDATE()) - MONTH(date_of_birth) = ?)', [$value])
+                    ->orWhereRaw('(YEAR(CURDATE()) = YEAR(date_of_birth) AND MONTH(CURDATE()) = MONTH(date_of_birth) AND DAY(CURDATE()) - DAY(date_of_birth) = ?)', [$value]);
+            });
+        }
+
+        if ($request->filled('treatment_status')) {
+            $today = Carbon::today();
+            $status = (int) $request->input('treatment_status');
+            if ($status === TreatmentPlan::FILTER_STATUS_ON_GOING) {
+                $query->whereHas('treatmentPlans', function ($query) use ($today) {
+                    $query->whereDate('start_date', '<=', $today)->whereDate('end_date', '>=', $today);
+                });
+            } elseif ($status === TreatmentPlan::FILTER_STATUS_PLANNED) {
+                $query->whereDoesntHave('treatmentPlans', function ($query) use ($today) {
+                    $query->whereDate('start_date', '<=', $today)->whereDate('end_date', '>=', $today);
+                })->whereHas('treatmentPlans', function ($query) use ($today) {
+                    $query->whereDate('start_date', '>', $today);
+                });
+            } elseif ($status === TreatmentPlan::FILTER_STATUS_FINISHED) {
+                $query->whereDoesntHave('treatmentPlans', function ($query) use ($today) {
+                    $query->whereDate('start_date', '>', $today)
+                        ->orWhere(function ($query) use ($today) {
+                            $query->whereDate('start_date', '<=', $today)->whereDate('end_date', '>=', $today);
+                        });
+                })->whereHas('treatmentPlans', function ($query) use ($today) {
+                    $query->whereDate('end_date', '<', $today);
+                });
+            }
+        }
+
+        if ($request->has('health_condition_group_ids')) {
+            $groupIds = (array) $request->input('health_condition_group_ids');
+            $query->whereHas('treatmentPlans', fn ($query) => $query->whereIn('health_condition_group_id', $groupIds));
+        }
+
+        if ($request->has('health_condition_ids')) {
+            $conditionIds = (array) $request->input('health_condition_ids');
+            $query->whereHas('treatmentPlans', fn ($query) => $query->whereIn('health_condition_id', $conditionIds));
+        }
+
+        $total = (clone $query)->count();
+        $patients = $query->limit((int) $request->input('limit', 60))->get(['id', 'identity']);
+
+        return ['success' => true, 'total' => $total, 'data' => $patients];
+    }
+
+    /**
+     * @param User $patient
+     * @return array
+     */
+    private static function globalAdminPatientData(User $patient)
+    {
+        $today = Carbon::today()->toDateString();
+        $treatmentPlans = $patient->treatmentPlans;
+
+        return [
+            'id' => $patient->id,
+            'identity' => $patient->identity,
+            'gender' => $patient->gender,
+            'date_of_birth' => $patient->date_of_birth,
+            'enabled' => $patient->enabled,
+            'country_id' => $patient->country_id,
+            'clinic_id' => $patient->clinic_id,
+            'phc_service_id' => $patient->phc_service_id,
+            'therapist_id' => $patient->therapist_id,
+            'upcomingTreatmentPlan' => $treatmentPlans
+                ->filter(fn ($plan) => $plan->start_date->toDateString() > $today)
+                ->sortBy('start_date')
+                ->first(),
+            'ongoingTreatmentPlan' => $treatmentPlans
+                ->filter(fn ($plan) => $plan->start_date->toDateString() <= $today && $plan->end_date->toDateString() >= $today)
+                ->sortBy('start_date')
+                ->values(),
+            'lastTreatmentPlan' => $treatmentPlans->sortByDesc('end_date')->first(),
+            'health_condition_group_ids' => $treatmentPlans->pluck('health_condition_group_id')->filter()->unique()->values(),
+            'health_condition_ids' => $treatmentPlans->pluck('health_condition_id')->filter()->unique()->values(),
+        ];
     }
 
     /**
