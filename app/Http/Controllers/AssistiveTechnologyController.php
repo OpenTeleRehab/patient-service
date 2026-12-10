@@ -11,6 +11,7 @@ use App\Models\Forwarder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 class AssistiveTechnologyController extends Controller
 {
@@ -197,6 +198,15 @@ class AssistiveTechnologyController extends Controller
             }
 
             $appointment->update($updateField);
+
+            // Notify the patient only when the follow-up appointment actually changed.
+            if ($appointment->wasChanged(['start_date', 'end_date', 'type'])) {
+                try {
+                    Appointment::notification($appointment, 'updated');
+                } catch (\Exception $e) {
+                    Log::error($e->getMessage());
+                }
+            }
         } elseif ($followUpDate) {
             // Follow-up appointment added while editing.
             $overlap = $this->validateOverlap($appointmentFrom, $appointmentTo, $request->input('therapistId'), $request->input('patientId'));
