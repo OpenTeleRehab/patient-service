@@ -176,15 +176,16 @@ class AssistiveTechnologyController extends Controller
             return ['success' => false, 'message' => 'error_message.appointment_owner'];
         }
 
-        if ($assistive->appointment_id) {
+        $appointment = $assistive->appointment_id ? Appointment::find($assistive->appointment_id) : null;
+
+        // A cancelled follow-up appointment is kept as it is; a new one is created below instead.
+        if ($appointment && !$appointment->isCancelled()) {
             // Check if overlap with any appointment.
-            $overlap = $this->validateOverlap($appointmentFrom, $appointmentTo, $request->input('therapistId'), $request->input('patientId'), $assistive->appointment_id);
+            $overlap = $this->validateOverlap($appointmentFrom, $appointmentTo, $request->input('therapistId'), $request->input('patientId'), $appointment->id);
 
             if ($overlap) {
                 return ['success' => false, 'message' => 'error_message.appointment_overlap'];
             }
-
-            $appointment = Appointment::find($assistive->appointment_id);
 
             $updateField = [
                 'start_date' => $appointmentFrom,
@@ -208,7 +209,7 @@ class AssistiveTechnologyController extends Controller
                 }
             }
         } elseif ($followUpDate) {
-            // Follow-up appointment added while editing.
+            // Follow-up appointment added while editing, or replacing a cancelled one.
             $overlap = $this->validateOverlap($appointmentFrom, $appointmentTo, $request->input('therapistId'), $request->input('patientId'));
 
             if ($overlap) {

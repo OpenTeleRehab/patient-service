@@ -69,6 +69,16 @@ class Appointment extends Model
     }
 
     /**
+     * Whether either participant has cancelled the appointment.
+     *
+     * @return bool
+     */
+    public function isCancelled(): bool
+    {
+        return $this->therapist_status === self::STATUS_CANCELLED || $this->patient_status === self::STATUS_CANCELLED;
+    }
+
+    /**
      * Limit to appointments within 24 hours from a UTC start (the start of the viewer's local day).
      *
      * @param \Illuminate\Database\Eloquent\Builder $query
