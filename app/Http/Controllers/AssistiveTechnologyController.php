@@ -252,7 +252,19 @@ class AssistiveTechnologyController extends Controller
             return ['success' => false, 'message' => 'error_message.appointment_owner'];
         }
 
+        // Load the follow-up appointment before it is deleted along with the assistive technology.
+        $appointment = $assistive->appointment_id ? Appointment::find($assistive->appointment_id) : null;
+
         $assistive->delete();
+
+        // Tell the patient their upcoming follow-up appointment no longer takes place.
+        if ($appointment && !$appointment->isCancelled() && $appointment->end_date->isFuture()) {
+            try {
+                Appointment::notification($appointment, 'cancelled');
+            } catch (\Exception $e) {
+                Log::error($e->getMessage());
+            }
+        }
 
         return ['success' => true, 'message' => 'success_message.assistive_technology_delete'];
     }
