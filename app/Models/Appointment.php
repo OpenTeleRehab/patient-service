@@ -3,14 +3,18 @@
 namespace App\Models;
 
 use App\Events\AppointmentEvent;
+use App\Exceptions\AppointmentOverlapCheckException;
 use App\Helpers\TranslationHelper;
 use Carbon\Carbon;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Validator;
 use Spatie\Activitylog\Models\Activity as ActivityLog;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
@@ -23,6 +27,10 @@ class Appointment extends Model
     const STATUS_ACCEPTED = 'accepted';
     const STATUS_REJECTED = 'rejected';
     const STATUS_CANCELLED = 'cancelled';
+
+    // Long enough for the check, the call to the therapist service (5s timeout) and the save with its notification.
+    const OVERLAP_LOCK_SECONDS = 30;
+    const OVERLAP_LOCK_WAIT_SECONDS = 10;
 
     /**
      * The attributes that are mass assignable.
@@ -76,6 +84,135 @@ class Appointment extends Model
     public function isCancelled(): bool
     {
         return $this->therapist_status === self::STATUS_CANCELLED || $this->patient_status === self::STATUS_CANCELLED;
+    }
+
+    /**
+     * Parse an appointment's start and end, both `Y-m-d H:i:s` in UTC.
+     *
+     * @param mixed $from
+     * @param mixed $to
+     *
+     * @return \Carbon\Carbon[]|null [start, end], or null unless both are valid and the end is after the start.
+     */
+    public static function parseTimeRange($from, $to): ?array
+    {
+        $validator = Validator::make(['from' => $from, 'to' => $to], [
+            'from' => 'required|string|date_format:Y-m-d H:i:s',
+            'to' => 'required|string|date_format:Y-m-d H:i:s|after:from',
+        ]);
+
+        if ($validator->fails()) {
+            return null;
+        }
+
+        return [Carbon::createFromFormat('Y-m-d H:i:s', $from), Carbon::createFromFormat('Y-m-d H:i:s', $to)];
+    }
+
+    /**
+     * Run the overlap check and the save that follows it while no other request of this service books the therapist
+     * or the patient, so two requests at once cannot both pass the check.
+     * The therapist service books health workers on its own, so a request there can still race one here.
+     *
+     * @param integer $therapistId
+     * @param integer $patientId
+     * @param callable $callback
+     *
+     * @return mixed What the callback returns.
+     *
+     * @throws \App\Exceptions\AppointmentOverlapCheckException When another booking holds the lock for too long.
+     */
+    public static function withOverlapLock($therapistId, $patientId, callable $callback)
+    {
+        // Always taken in the same order, so two requests cannot each hold the lock the other waits for.
+        $keys = ['appointment-overlap:patient:' . $patientId, 'appointment-overlap:therapist:' . $therapistId];
+        sort($keys);
+
+        $locks = [];
+        try {
+            foreach ($keys as $key) {
+                $lock = Cache::lock($key, self::OVERLAP_LOCK_SECONDS);
+                $lock->block(self::OVERLAP_LOCK_WAIT_SECONDS);
+                $locks[] = $lock;
+            }
+
+            return $callback();
+        } catch (LockTimeoutException $e) {
+            throw new AppointmentOverlapCheckException('Timed out waiting for the appointment overlap lock', 0, $e);
+        } finally {
+            foreach (array_reverse($locks) as $lock) {
+                $lock->release();
+            }
+        }
+    }
+
+    /**
+     * Count active appointments that overlap the given time range, for the therapist or the patient here,
+     * plus the therapist's appointments with other therapists or healthcare workers in the therapist service.
+     *
+     * @param \DateTimeInterface|string $startDate
+     * @param \DateTimeInterface|string $endDate
+     * @param integer $therapistId
+     * @param integer $patientId
+     * @param integer|null $ignoreAppointmentId
+     *
+     * @return integer
+     *
+     * @throws \App\Exceptions\AppointmentOverlapCheckException When the therapist service cannot tell.
+     */
+    public static function countOverlap($startDate, $endDate, $therapistId, $patientId, $ignoreAppointmentId = null): int
+    {
+        $overlap = self::active()->where(function ($query) use ($therapistId, $patientId) {
+            $query->where('therapist_id', $therapistId)
+                ->orWhere('patient_id', $patientId);
+        })->where('start_date', '<', $endDate)->where('end_date', '>', $startDate);
+
+        if ($ignoreAppointmentId) {
+            $overlap->where('id', '!=', $ignoreAppointmentId);
+        }
+
+        $count = $overlap->count();
+
+        // Already refused here: no need to ask the therapist service.
+        if ($count) {
+            return $count;
+        }
+
+        return self::countTherapistServiceOverlap($startDate, $endDate, $therapistId);
+    }
+
+    /**
+     * Count the therapist's appointments with other therapists or healthcare workers in the therapist service.
+     * Fails closed: an answer that cannot be read is an error, never "no overlap".
+     *
+     * @param \DateTimeInterface|string $startDate
+     * @param \DateTimeInterface|string $endDate
+     * @param integer $therapistId
+     *
+     * @return integer
+     *
+     * @throws \App\Exceptions\AppointmentOverlapCheckException
+     */
+    public static function countTherapistServiceOverlap($startDate, $endDate, $therapistId): int
+    {
+        try {
+            $response = Http::timeout(5)->withHeaders([
+                'Authorization' => 'Bearer ' . Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE),
+            ])->get(env('THERAPIST_SERVICE_URL') . '/appointments/count/overlap', [
+                'start_date' => Carbon::parse($startDate)->format('Y-m-d H:i:s'),
+                'end_date' => Carbon::parse($endDate)->format('Y-m-d H:i:s'),
+                'therapist_id' => $therapistId,
+            ]);
+        } catch (\Throwable $e) {
+            throw new AppointmentOverlapCheckException('Therapist service overlap check failed: ' . $e->getMessage(), 0, $e);
+        }
+
+        $count = data_get($response->json(), 'data');
+
+        if (!$response->successful() || !is_numeric($count)) {
+            throw new AppointmentOverlapCheckException('Therapist service overlap check failed with status ' . $response->status());
+        }
+
+        return (int) $count;
     }
 
     /**

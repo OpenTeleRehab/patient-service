@@ -118,34 +118,46 @@ class AssistiveTechnologyController extends Controller
     {
         $provisionDate = str_replace('/', '-', $request->input('provisionDate'));
         $followUpDate = str_replace('/', '-', $request->input('followUpDate'));
-        $appointmentFrom = $request->input('appointmentFrom');
-        $appointmentTo = $request->input('appointmentTo');
         $appointment = null;
         $user = Auth::user();
+        // The signed-in therapist, whatever therapist id the request carries.
+        $therapistId = $user->therapist_user_id;
+        $patientId = $request->input('patientId');
 
         if ($followUpDate) {
-            // Check if overlap with any appointment.
-            $overlap = $this->validateOverlap($appointmentFrom, $appointmentTo, $request->input('therapistId'), $request->input('patientId'));
-
-            if ($overlap) {
-                return ['success' => false, 'message' => 'error_message.appointment_overlap'];
+            $timeRange = Appointment::parseTimeRange($request->input('appointmentFrom'), $request->input('appointmentTo'));
+            if (!$timeRange) {
+                return ['success' => false, 'message' => 'error_message.appointment_invalid_time'];
             }
 
-            $appointment = Appointment::create([
-                'patient_id' => $request->input('patientId'),
-                'therapist_id' => $request->input('therapistId'),
-                'therapist_status' => Appointment::STATUS_ACCEPTED,
-                'patient_status' => Appointment::STATUS_INVITED,
-                'start_date' => $appointmentFrom,
-                'end_date' => $appointmentTo,
-                'type' => $request->input('appointmentType'),
-            ]);
+            [$appointmentFrom, $appointmentTo] = $timeRange;
+
+            $appointment = Appointment::withOverlapLock($therapistId, $patientId, function () use ($request, $appointmentFrom, $appointmentTo, $therapistId, $patientId) {
+                // Check if overlap with any appointment.
+                if ($this->validateOverlap($appointmentFrom, $appointmentTo, $therapistId, $patientId)) {
+                    return null;
+                }
+
+                return Appointment::create([
+                    'patient_id' => $patientId,
+                    'therapist_id' => $therapistId,
+                    'therapist_status' => Appointment::STATUS_ACCEPTED,
+                    'patient_status' => Appointment::STATUS_INVITED,
+                    'start_date' => $appointmentFrom,
+                    'end_date' => $appointmentTo,
+                    'type' => $request->input('appointmentType'),
+                ]);
+            });
+
+            if (!$appointment) {
+                return ['success' => false, 'message' => 'error_message.appointment_overlap'];
+            }
         }
 
         AssistiveTechnology::create([
             'assistive_technology_id' => $request->input('assistiveTechnologyId'),
-            'patient_id' => $request->input('patientId'),
-            'therapist_id' => $request->input('therapistId'),
+            'patient_id' => $patientId,
+            'therapist_id' => $therapistId,
             'appointment_id' => $appointment ? $appointment->id : null,
             'provision_date' => date('Y-m-d', strtotime($provisionDate)),
             'follow_up_date' => $followUpDate ? date('Y-m-d', strtotime($followUpDate)) : null,
@@ -166,8 +178,6 @@ class AssistiveTechnologyController extends Controller
     {
         $provisionDate = str_replace('/', '-', $request->input('provisionDate'));
         $followUpDate = str_replace('/', '-', $request->input('followUpDate'));
-        $appointmentFrom = $request->input('appointmentFrom');
-        $appointmentTo = $request->input('appointmentTo');
         $user = Auth::user();
 
         $assistive = AssistiveTechnology::findOrFail($id);
@@ -176,29 +186,45 @@ class AssistiveTechnologyController extends Controller
             return ['success' => false, 'message' => 'error_message.appointment_owner'];
         }
 
+        if ($followUpDate) {
+            $timeRange = Appointment::parseTimeRange($request->input('appointmentFrom'), $request->input('appointmentTo'));
+            if (!$timeRange) {
+                return ['success' => false, 'message' => 'error_message.appointment_invalid_time'];
+            }
+
+            [$appointmentFrom, $appointmentTo] = $timeRange;
+        }
+
         $appointment = $assistive->appointment_id ? Appointment::find($assistive->appointment_id) : null;
 
         // A cancelled follow-up appointment is kept as it is; a new one is created below instead.
-        if ($appointment && !$appointment->isCancelled()) {
-            // Check if overlap with any appointment.
-            $overlap = $this->validateOverlap($appointmentFrom, $appointmentTo, $request->input('therapistId'), $request->input('patientId'), $appointment->id);
+        // Without a follow-up date no times are sent, so the appointment is left untouched.
+        if ($followUpDate && $appointment && !$appointment->isCancelled()) {
+            $overlap = Appointment::withOverlapLock($assistive->therapist_id, $assistive->patient_id, function () use ($request, $assistive, $appointment, $appointmentFrom, $appointmentTo) {
+                // Check if overlap with any appointment.
+                if ($this->validateOverlap($appointmentFrom, $appointmentTo, $assistive->therapist_id, $assistive->patient_id, $appointment->id)) {
+                    return true;
+                }
+
+                $updateField = [
+                    'start_date' => $appointmentFrom,
+                    'end_date' => $appointmentTo,
+                    'type' => $request->input('appointmentType'),
+                ];
+
+                // Update patient status if appointment date changed.
+                if ($appointmentFrom != $appointment->start_date || $appointmentTo != $appointment->end_date) {
+                    $updateField['patient_status'] = Appointment::STATUS_INVITED;
+                }
+
+                $appointment->update($updateField);
+
+                return false;
+            });
 
             if ($overlap) {
                 return ['success' => false, 'message' => 'error_message.appointment_overlap'];
             }
-
-            $updateField = [
-                'start_date' => $appointmentFrom,
-                'end_date' => $appointmentTo,
-                'type' => $request->input('appointmentType'),
-            ];
-
-            // Update patient status if appointment date changed.
-            if ($appointmentFrom != $appointment->start_date || $appointmentTo != $appointment->end_date) {
-                $updateField['patient_status'] = Appointment::STATUS_INVITED;
-            }
-
-            $appointment->update($updateField);
 
             // Notify the patient only when the follow-up appointment actually changed.
             if ($appointment->wasChanged(['start_date', 'end_date', 'type'])) {
@@ -210,21 +236,27 @@ class AssistiveTechnologyController extends Controller
             }
         } elseif ($followUpDate) {
             // Follow-up appointment added while editing, or replacing a cancelled one.
-            $overlap = $this->validateOverlap($appointmentFrom, $appointmentTo, $request->input('therapistId'), $request->input('patientId'));
+            $appointment = Appointment::withOverlapLock($assistive->therapist_id, $assistive->patient_id, function () use ($request, $assistive, $appointmentFrom, $appointmentTo) {
+                // Check if overlap with any appointment.
+                if ($this->validateOverlap($appointmentFrom, $appointmentTo, $assistive->therapist_id, $assistive->patient_id)) {
+                    return null;
+                }
 
-            if ($overlap) {
+                return Appointment::create([
+                    'patient_id' => $assistive->patient_id,
+                    'therapist_id' => $assistive->therapist_id,
+                    'therapist_status' => Appointment::STATUS_ACCEPTED,
+                    'patient_status' => Appointment::STATUS_INVITED,
+                    'start_date' => $appointmentFrom,
+                    'end_date' => $appointmentTo,
+                    'type' => $request->input('appointmentType'),
+                ]);
+            });
+
+            if (!$appointment) {
                 return ['success' => false, 'message' => 'error_message.appointment_overlap'];
             }
 
-            $appointment = Appointment::create([
-                'patient_id' => $assistive->patient_id,
-                'therapist_id' => $assistive->therapist_id,
-                'therapist_status' => Appointment::STATUS_ACCEPTED,
-                'patient_status' => Appointment::STATUS_INVITED,
-                'start_date' => $appointmentFrom,
-                'end_date' => $appointmentTo,
-                'type' => $request->input('appointmentType'),
-            ]);
             $assistive->appointment_id = $appointment->id;
         }
 
@@ -304,39 +336,16 @@ class AssistiveTechnologyController extends Controller
     }
 
     /**
-     * @param \Illuminate\Support\Facades\Date $startDate
-     * @param \Illuminate\Support\Facades\Date $endDate
+     * @param \DateTimeInterface $startDate
+     * @param \DateTimeInterface $endDate
      * @param integer $therapistId
      * @param integer $patientId
      * @param integer|null $appointmentId
      *
-     * @return boolean
+     * @return integer
      */
     private function validateOverlap($startDate, $endDate, $therapistId, $patientId, $appointmentId = null)
     {
-        $overlap = Appointment::active()->where(function ($query) use ($therapistId, $patientId) {
-            $query->where('therapist_id', $therapistId)
-                ->orWhere('patient_id', $patientId);
-        })->where(function ($query) use ($startDate, $endDate) {
-            $query->orWhere(function ($query) use ($startDate, $endDate) {
-                $query->where('start_date', '<=', $startDate)
-                    ->where('end_date', '>', $startDate);
-            })->orWhere(function ($query) use ($startDate, $endDate) {
-                $query->where('start_date', '>', $startDate)
-                    ->where('end_date', '<', $endDate);
-            })->orWhere(function ($query) use ($startDate, $endDate) {
-                $query->where('start_date', '>=', $startDate)
-                    ->where('end_date', '<', $startDate);
-            })->orWhere(function ($query) use ($startDate, $endDate) {
-                $query->where('start_date', '<', $endDate)
-                    ->where('end_date', '>=', $endDate);
-            });
-        });
-
-        if ($appointmentId) {
-            $overlap->where('id', '!=', $appointmentId);
-        }
-
-        return $overlap->count();
+        return Appointment::countOverlap($startDate, $endDate, $therapistId, $patientId, $appointmentId);
     }
 }
