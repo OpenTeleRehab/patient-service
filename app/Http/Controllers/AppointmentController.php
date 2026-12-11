@@ -5,12 +5,9 @@ namespace App\Http\Controllers;
 use App\Helpers\TranslationHelper;
 use App\Http\Resources\AppointmentResource;
 use App\Models\Appointment;
-use App\Models\Forwarder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Carbon;
 use OpenApi\Spec as OA;
 
 class AppointmentController extends Controller
@@ -162,28 +159,34 @@ class AppointmentController extends Controller
     )]
     public function store(Request $request)
     {
-        $startDate = date_create_from_format('Y-m-d H:i:s', $request->input('from'));
-        $endDate = date_create_from_format('Y-m-d H:i:s', $request->input('to'));
-        $therapistId = Auth::user()->therapist_user_id;
-
-        // Check if overlap with any appointment.
-        $overlap = $this->validateOverlap($startDate, $endDate, $therapistId, $request->input('patient_id'));
-        if ($overlap) {
-            return ['success' => false, 'message' => 'error_message.appointment_overlap'];
+        $timeRange = Appointment::parseTimeRange($request->input('from'), $request->input('to'));
+        if (!$timeRange) {
+            return ['success' => false, 'message' => 'error_message.appointment_invalid_time'];
         }
 
-        Appointment::create([
-            'therapist_id' => $therapistId,
-            'patient_id' => $request->input('patient_id'),
-            'therapist_status' => Appointment::STATUS_ACCEPTED,
-            'patient_status' => Appointment::STATUS_INVITED,
-            'start_date' => $startDate,
-            'end_date' => $endDate,
-            'note' => $request->input('note'),
-            'type' => $request->input('type'),
-        ]);
+        [$startDate, $endDate] = $timeRange;
+        $therapistId = Auth::user()->therapist_user_id;
+        $patientId = $request->input('patient_id');
 
-        return ['success' => true, 'message' => 'success_message.appointment_add'];
+        return Appointment::withOverlapLock($therapistId, $patientId, function () use ($request, $startDate, $endDate, $therapistId, $patientId) {
+            // Check if overlap with any appointment.
+            if ($this->validateOverlap($startDate, $endDate, $therapistId, $patientId)) {
+                return ['success' => false, 'message' => 'error_message.appointment_overlap'];
+            }
+
+            Appointment::create([
+                'therapist_id' => $therapistId,
+                'patient_id' => $patientId,
+                'therapist_status' => Appointment::STATUS_ACCEPTED,
+                'patient_status' => Appointment::STATUS_INVITED,
+                'start_date' => $startDate,
+                'end_date' => $endDate,
+                'note' => $request->input('note'),
+                'type' => $request->input('type'),
+            ]);
+
+            return ['success' => true, 'message' => 'success_message.appointment_add'];
+        });
     }
 
     /**
@@ -231,27 +234,39 @@ class AppointmentController extends Controller
     public function update(Request $request, $id)
     {
         $appointment = Appointment::findOrFail($id);
-        $startDate = date_create_from_format('Y-m-d H:i:s', $request->input('from'));
-        $endDate = date_create_from_format('Y-m-d H:i:s', $request->input('to'));
 
-        // Check if overlap with any appointment.
-        $overlap = $this->validateOverlap($startDate, $endDate, $appointment->therapist_id, $appointment->patient_id, $appointment->id);
+        $timeRange = Appointment::parseTimeRange($request->input('from'), $request->input('to'));
+        if (!$timeRange) {
+            return ['success' => false, 'message' => 'error_message.appointment_invalid_time'];
+        }
+
+        [$startDate, $endDate] = $timeRange;
+
+        $overlap = Appointment::withOverlapLock($appointment->therapist_id, $appointment->patient_id, function () use ($request, $appointment, $startDate, $endDate) {
+            // Check if overlap with any appointment.
+            if ($this->validateOverlap($startDate, $endDate, $appointment->therapist_id, $appointment->patient_id, $appointment->id)) {
+                return true;
+            }
+
+            $updateFile = [
+                'start_date' => $startDate,
+                'end_date' => $endDate,
+                'note' => $request->input('note'),
+                'type' => $request->input('type'),
+            ];
+
+            // Update patient status if appointment data changed.
+            if ($startDate != $appointment->start_date || $endDate != $appointment->end_date) {
+                $updateFile['patient_status'] = Appointment::STATUS_INVITED;
+            }
+            $appointment->update($updateFile);
+
+            return false;
+        });
+
         if ($overlap) {
             return ['success' => false, 'message' => 'error_message.appointment_overlap'];
         }
-
-        $updateFile = [
-            'start_date' => $startDate,
-            'end_date' => $endDate,
-            'note' => $request->input('note'),
-            'type'=> $request->input('type'),
-        ];
-
-        // Update patient status if appointment data changed.
-        if ($startDate != $appointment->start_date || $endDate != $appointment->end_date) {
-            $updateFile['patient_status'] = Appointment::STATUS_INVITED;
-        }
-        $appointment->update($updateFile);
 
         try {
             Appointment::notification($appointment, 'updated');
@@ -287,39 +302,19 @@ class AppointmentController extends Controller
     }
 
     /**
-     * @param \Illuminate\Support\Facades\Date $startDate
-     * @param \Illuminate\Support\Facades\Date $endDate
+     * @param \DateTimeInterface $startDate
+     * @param \DateTimeInterface $endDate
      * @param integer $therapistId
      * @param integer $patientId
      * @param integer|null $appointmentId
      *
-     * @return boolean
+     * @return integer
+     *
+     * @throws \App\Exceptions\AppointmentOverlapCheckException When the therapist service cannot tell.
      */
     private function validateOverlap($startDate, $endDate, $therapistId, $patientId, $appointmentId = null)
     {
-        $overlap = Appointment::active()->where(function ($query) use ($therapistId, $patientId) {
-            $query->where('therapist_id', $therapistId)
-                ->orWhere('patient_id', $patientId);
-        })->where('start_date', '<', $endDate)->where('end_date', '>', $startDate);
-
-        if ($appointmentId) {
-            $overlap->where('id', '!=', $appointmentId);
-        }
-
-        // Get count of overlap appointments from therapist service by therapist/phc-worker.
-        $response = Http::withHeaders([
-            'Authorization' => 'Bearer ' . Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE)
-        ])->get(env('THERAPIST_SERVICE_URL') . '/appointments/count/overlap', [
-            'start_date' => Carbon::parse($startDate)->format('Y-m-d H:i:s'),
-            'end_date' => Carbon::parse($endDate)->format('Y-m-d H:i:s'),
-            'therapist_id' => $therapistId,
-        ]);
-
-        if ($response->successful()) {
-            $count = data_get($response->json(), 'data', 0);
-        }
-
-        return $overlap->count() + ($count ?? 0);
+        return Appointment::countOverlap($startDate, $endDate, $therapistId, $patientId, $appointmentId);
     }
 
     /**
@@ -405,39 +400,57 @@ class AppointmentController extends Controller
      */
     public function requestAppointment(Request $request)
     {
-        $startDate = date_create_from_format('Y-m-d H:i:s', $request->input('start_date'));
-        $endDate = date_create_from_format('Y-m-d H:i:s', $request->input('end_date'));
-
-        // Check if overlap with any appointment.
-        if ($request->input('id') !== null) {
-            $appointment = Appointment::find($request->input('id'));
-            $overlap = $this->validateOverlap($startDate, $endDate, $appointment->therapist_id, $appointment->patient_id, $appointment->id);
-        } else {
-            $overlap = $this->validateOverlap($startDate, $endDate, $request->input('therapist_id'), $request->input('patient_id'));
+        $timeRange = Appointment::parseTimeRange($request->input('start_date'), $request->input('end_date'));
+        if (!$timeRange) {
+            return ['success' => false, 'message' => 'error_message.appointment_invalid_time'];
         }
+
+        [$startDate, $endDate] = $timeRange;
+        $patientId = Auth::id();
+
+        if ($request->input('id') !== null) {
+            // Only the patient's own appointment, with the therapist or PHC worker it already has.
+            $appointment = Appointment::where('patient_id', $patientId)->findOrFail($request->input('id'));
+            $therapistId = $appointment->therapist_id;
+        } else {
+            $appointment = null;
+            $therapistId = $request->input('therapist_id');
+
+            if (!filter_var($therapistId, FILTER_VALIDATE_INT)) {
+                return ['success' => false, 'message' => 'error.message.therapist'];
+            }
+        }
+
+        $fields = [
+            'patient_status' => Appointment::STATUS_ACCEPTED,
+            'therapist_status' => Appointment::STATUS_INVITED,
+            'start_date' => $startDate,
+            'end_date' => $endDate,
+            'created_by_therapist' => false,
+            'type' => $request->input('type'),
+        ];
+
+        $overlap = Appointment::withOverlapLock($therapistId, $patientId, function () use ($appointment, $fields, $startDate, $endDate, $therapistId, $patientId) {
+            // Check if overlap with any appointment.
+            if ($this->validateOverlap($startDate, $endDate, $therapistId, $patientId, $appointment?->id)) {
+                return true;
+            }
+
+            if ($appointment) {
+                $appointment->update($fields);
+            } else {
+                Appointment::create($fields + ['patient_id' => $patientId, 'therapist_id' => $therapistId]);
+            }
+
+            return false;
+        });
 
         if ($overlap) {
-             return ['success' => false, 'message' => 'error_message.appointment_overlap'];
+            return ['success' => false, 'message' => 'error_message.appointment_overlap'];
         }
 
-        $appointment = Appointment::updateOrCreate(
-            [
-                'id' => $request->input('id'),
-            ],
-            [
-                'patient_id' => Auth::id(),
-                'therapist_id' => $request->input('therapist_id'),
-                'patient_status' => Appointment::STATUS_ACCEPTED,
-                'therapist_status' => Appointment::STATUS_INVITED,
-                'start_date' => $request->input('start_date'),
-                'end_date' => $request->input('end_date'),
-                'created_by_therapist' => false,
-                'type' => $request->input('type'),
-            ],
-        );
-
         try {
-            if ($request->input('id')) {
+            if ($appointment) {
                 Appointment::notification($appointment, 'updated');
             }
         } catch (\Exception $e) {
