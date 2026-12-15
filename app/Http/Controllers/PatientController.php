@@ -26,6 +26,7 @@ use App\Models\Forwarder;
 use App\Models\TreatmentPlan;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Auth;
@@ -1377,10 +1378,95 @@ class PatientController extends Controller
     {
         /** @var \App\Models\User $user */
         $user = Auth::user();
-        $this->obfuscatedUserData($user);
-        $user->delete();
+        $phone = (string) $user->phone;
+
+        // The phone service goes first, and nothing is deleted when it can't be reached, so the patient can try again:
+        // deleting the account first would leave the number there for good, with nothing left to remove it by.
+        try {
+            app(PhoneHelper::class)->removeFromPhoneService($phone);
+        } catch (PhoneServiceException $e) {
+            Log::error('Cannot remove the phone of a patient deleting their account', [
+                'patient_id' => $user->id,
+                'error' => $e->getMessage(),
+            ]);
+            return response()->json(['success' => false, 'message' => 'fail_message.patient_phone_delete'], 503);
+        }
+
+        // Health workers would otherwise still see this patient's transfer requests, which nobody can answer any more
+        if (!$this->deleteTransfersOf($user)) {
+            $this->givePhoneBack($user, $phone);
+            return response()->json(['success' => false, 'message' => 'fail_message.patient_transfer_delete'], 503);
+        }
+
+        try {
+            DB::transaction(function () use ($user) {
+                $this->obfuscatedUserData($user);
+                $user->referrals()->delete();
+                $user->delete();
+            });
+        } catch (\Throwable $e) {
+            $this->givePhoneBack($user, $phone);
+            throw $e;
+        }
 
         return ['success' => true, 'message' => 'success_message.deleted_account'];
+    }
+
+    /**
+     * Removes the patient's transfers in the therapist service.
+     *
+     * @param \App\Models\User $user
+     *
+     * @return bool Whether the therapist service removed them.
+     */
+    private function deleteTransfersOf(User $user): bool
+    {
+        try {
+            $response = Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))
+                ->timeout(PhoneHelper::TIMEOUT_SECONDS)
+                ->delete(env('THERAPIST_SERVICE_URL') . '/transfer/delete/by-patient', ['patient_id' => $user->id]);
+        } catch (ConnectionException $e) {
+            Log::error('Cannot remove the transfers of a patient deleting their account', [
+                'patient_id' => $user->id,
+                'error' => $e->getMessage(),
+            ]);
+            return false;
+        }
+
+        if (!$response->successful()) {
+            Log::error('Cannot remove the transfers of a patient deleting their account', [
+                'patient_id' => $user->id,
+                'status' => $response->status(),
+            ]);
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * The patient's delete failed after their phone left the phone service: the account is still there, and they
+     * couldn't sign in to it without the phone. Moving a phone that isn't in the phone service adds it.
+     *
+     * @param \App\Models\User $user
+     * @param string $phone
+     *
+     * @return void
+     */
+    private function givePhoneBack(User $user, string $phone): void
+    {
+        if ($phone === '') {
+            return;
+        }
+
+        try {
+            app(PhoneHelper::class)->moveInPhoneService($user, $phone, $phone);
+        } catch (PhoneServiceException $e) {
+            Log::error('Cannot give the phone service back the phone of a patient whose delete failed', [
+                'patient_id' => $user->id,
+                'error' => $e->getMessage(),
+            ]);
+        }
     }
 
     /**
