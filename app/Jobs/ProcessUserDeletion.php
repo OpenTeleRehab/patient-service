@@ -42,7 +42,8 @@ class ProcessUserDeletion implements ShouldQueue
 
         $deletedRows = 0;
 
-        $query = User::where($column, $this->entityId);
+        // Include soft-deleted patients: they are still listed in the admin portal
+        $query = User::withTrashed()->where($column, $this->entityId);
 
         // Get only rehab service patients excluding the referral patients
         if ($this->entityName === 'rehab_service') {
