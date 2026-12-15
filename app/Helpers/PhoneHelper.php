@@ -178,6 +178,45 @@ class PhoneHelper
     }
 
     /**
+     * Takes the phone out of the phone service: the patient app would otherwise still find a patient by it, and the
+     * number would stay taken. Nothing to do when it is not there.
+     *
+     * @param string $phone
+     *
+     * @return void
+     *
+     * @throws \App\Exceptions\PhoneServiceException
+     */
+    public function removeFromPhoneService(string $phone): void
+    {
+        if ($phone === '') {
+            return;
+        }
+
+        $response = $this->send(fn () => Http::timeout(self::TIMEOUT_SECONDS)->get(env('PHONE_SERVICE_URL') . '/get-phone-by-org', [
+            'sub_domain' => env('APP_NAME'),
+            'phone' => $phone,
+        ]), 'find the phone in the phone service');
+
+        if (!$response->successful()) {
+            throw new PhoneServiceException('Cannot find the phone in the phone service: ' . $response->status());
+        }
+
+        $entry = $response->json('data');
+
+        if (!$entry) {
+            return;
+        }
+
+        $response = $this->send(fn () => Http::timeout(self::TIMEOUT_SECONDS)->delete(env('PHONE_SERVICE_URL') . '/phone/' . $entry['id']), 'remove the phone from the phone service');
+
+        // Gone already, removed meanwhile by another request
+        if (!$response->successful() && !$response->notFound()) {
+            throw new PhoneServiceException('Cannot remove the phone from the phone service: ' . $response->status());
+        }
+    }
+
+    /**
      * @return array
      *
      * @throws \App\Exceptions\PhoneServiceException
