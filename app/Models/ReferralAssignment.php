@@ -8,6 +8,9 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Auth;
 use App\Helpers\UserHelper;
+use App\Helpers\FirebaseService;
+use App\Helpers\TranslationHelper;
+use Illuminate\Support\Facades\Log;
 use Spatie\Activitylog\Models\Activity as ActivityLog;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
@@ -19,6 +22,11 @@ class ReferralAssignment extends Model
     const STATUS_INVITED = 'invited';
     const STATUS_DECLINED = 'declined';
     const STATUS_ACCEPTED = 'accepted';
+
+    // The push to the therapist a referral is assigned to (`sendAssignedPush`)
+    const PUSH_EVENT = 'referral_assignment';
+    const PUSH_TITLE_KEY = 'referral_assignment.notification.title';
+    const PUSH_BODY_KEY = 'referral_assignment.notification.body';
 
     /**
      * The attributes that are mass assignable.
@@ -104,6 +112,13 @@ class ReferralAssignment extends Model
                     );
                 }
             }
+
+            // Not to undo the assignment when it fails
+            try {
+                self::sendAssignedPush($assignment, $rehabServiceAdmin['data']);
+            } catch (\Exception $e) {
+                Log::error('Referral assignment push failed', ['error' => $e->getMessage()]);
+            }
         });
 
         self::updated(function ($assignment) {
@@ -154,4 +169,39 @@ class ReferralAssignment extends Model
         return $this->belongsTo(Referral::class);
     }
 
+    /**
+     * Push to the devices of the therapist the referral is assigned to (e.g. the therapist web app, which reloads its
+     * referrals), besides the email. The text falls back to English until its translations are added.
+     *
+     * @param \App\Models\ReferralAssignment $assignment
+     * @param array $admin The rehab service admin who assigned it
+     *
+     * @return void
+     */
+    private static function sendAssignedPush(self $assignment, array $admin): void
+    {
+        // Unlike `therapist/by-id`, with the devices
+        $response = Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))
+            ->get(env('THERAPIST_SERVICE_URL') . '/phc-workers/by-id', ['id' => $assignment->therapist_id]);
+        $therapist = $response->successful() ? $response->json('data') : null;
+        $tokens = collect($therapist['devices'] ?? [])->pluck('fcm_token')->filter();
+
+        if ($tokens->isEmpty()) {
+            return;
+        }
+
+        $languageId = $therapist['language_id'] ?? null;
+        $translations = TranslationHelper::getRecipientTranslations($languageId, 'therapist_portal');
+        $sender = UserHelper::getFullName($admin['last_name'], $admin['first_name'], $languageId);
+        $title = ($translations[self::PUSH_TITLE_KEY] ?? '') ?: 'New patient referral';
+        $body = str_replace('${sender_name}', $sender, ($translations[self::PUSH_BODY_KEY] ?? '') ?: '${sender_name} assigned a patient referral to you');
+
+        foreach ($tokens as $token) {
+            FirebaseService::send([
+                'token' => $token,
+                'notification' => ['title' => $title, 'body' => $body],
+                'data' => ['event_type' => self::PUSH_EVENT],
+            ]);
+        }
+    }
 }

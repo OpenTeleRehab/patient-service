@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Helpers\ActivityCompletionPush;
 use App\Events\PodcastCalculatorEvent;
 use App\Events\TreatmentPlanEvent;
 use App\Exports\TreatmentPlanExport;
@@ -573,6 +574,8 @@ class TreatmentPlanController extends Controller
             event(new PodcastCalculatorEvent($activity));
         }
 
+        ActivityCompletionPush::dispatch($user);
+
         $nowLocal = Carbon::now($timezone);
         $ongoingTreatmentPlan = $user->treatmentPlans()
             ->whereDate('start_date', '<=', $nowLocal)
@@ -755,6 +758,8 @@ class TreatmentPlanController extends Controller
             event(new PodcastCalculatorEvent(['id' => $activityObj->id]));
         }
 
+        ActivityCompletionPush::dispatch($user);
+
         $nowLocal = Carbon::now($timezone);
         $ongoingTreatmentPlan = $user->treatmentPlans()
             ->whereDate('start_date', '<=', $nowLocal)
@@ -806,6 +811,9 @@ class TreatmentPlanController extends Controller
             // Calculate completed percent and total pain threshold.
             event(new PodcastCalculatorEvent(['id' => $activity->id]));
         }
+
+        ActivityCompletionPush::dispatch(Auth::user());
+
         return ['success' => true];
     }
 
