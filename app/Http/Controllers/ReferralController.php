@@ -67,6 +67,16 @@ class ReferralController extends Controller
                         $query->whereHas('latestReferralAssignment', function ($q) use ($filterObj) {
                             $q->where('reason', 'like', '%' . $filterObj->value . '%');
                         });
+                    } elseif ($filterObj->columnName === 'assigned_therapist' && $filterObj->value !== '') {
+                        $therapistIds = Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))
+                            ->get(env('THERAPIST_SERVICE_URL') . '/therapist/by-name', [
+                                'name' => $filterObj->value,
+                            ])
+                            ->json('data', []);
+
+                        $query->whereHas('latestReferralAssignment', function ($q) use ($therapistIds) {
+                            $q->whereIn('therapist_id', $therapistIds);
+                        });
                     } elseif ($filterObj->columnName === 'referred_by') {
                         // Not a DB column: filtered below after referred_by is set.
                         $referredBy = trim($filterObj->value);
@@ -92,10 +102,27 @@ class ReferralController extends Controller
 
         $referralsCollection = collect($referrals->items());
 
+        $therapistIds = $referralsCollection->map(fn($referral) => $referral->latestReferralAssignment?->therapist_id)
+            ->filter()
+            ->unique()
+            ->values();
+
+        $therapists = collect();
+        if ($therapistIds->isNotEmpty()) {
+            $therapists = collect(Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))
+                ->get(env('THERAPIST_SERVICE_URL') . '/therapist/by-ids', [
+                    'ids' => json_encode($therapistIds),
+                    // Names are only returned to certain user types.
+                    'user_type' => User::ADMIN_GROUP_CLINIC_ADMIN,
+                ])
+                ->json('data', []))
+                ->keyBy('id');
+        }
+
         // Fetched once so each name doesn't trigger its own request to admin service.
         $translations = TranslationHelper::getTranslations($authUser?->language_id);
 
-        $mappedReferrals = collect($referralsCollection)->map(function ($referral) use ($phcWorkers, $authUser, $translations) {
+        $mappedReferrals = collect($referralsCollection)->map(function ($referral) use ($phcWorkers, $therapists, $authUser, $translations) {
             $phcNames = [];
 
             $leadWorkerId = $referral->patient->phc_worker_id;
@@ -116,6 +143,11 @@ class ReferralController extends Controller
             $referral->lead_and_supplementary_phc = array_merge($phcNames, $supplementaryPhcWorkerNames);
 
             $referral->referred_by = $referral->lead_and_supplementary_phc[0] ?? null;
+
+            $assignedTherapist = $therapists->get($referral->latestReferralAssignment?->therapist_id);
+            $referral->assigned_therapist = $assignedTherapist
+                ? UserHelper::getFullName($assignedTherapist['last_name'], $assignedTherapist['first_name'], $authUser?->language_id, $translations)
+                : null;
 
             return $referral;
         });
