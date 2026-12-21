@@ -160,10 +160,11 @@ class PatientController extends Controller
                             });
                         }
                     } elseif ($filterObj->columnName === 'age') {
-                        $query->whereRaw('YEAR(NOW()) - YEAR(date_of_birth) = ? OR ABS(MONTH(date_of_birth) - MONTH(NOW())) = ?  OR ABS(DAY(date_of_birth) - DAY(NOW())) = ?', [$filterObj->value, $filterObj->value, $filterObj->value]);
+                        $this->whereAge($query, $filterObj->value);
                     } elseif ($filterObj->columnName === 'ongoing_treatment_plan') {
                         $query->whereHas('treatmentPlans', function (Builder $query) use ($filterObj) {
-                            $query->where('name', 'like', '%' .  $filterObj->value . '%');
+                            $query->where('name', 'like', '%' .  $filterObj->value . '%')
+                                ->whereDate('end_date', '>=', Carbon::now());
                         });
                     } elseif ($filterObj->columnName === 'secondary_therapist') {
                         if ($filterObj->value == User::SECONDARY_TERAPIST) {
@@ -1893,6 +1894,33 @@ class PatientController extends Controller
         ];
     }
 
+    /**
+     * Keeps the patients whose age, as the patient list shows it, is the given number: the years between the year of
+     * birth and this year, or when that is 0 the months, or when that is 0 too the days.
+     *
+     * @param \Illuminate\Database\Eloquent\Builder|\Illuminate\Database\Query\Builder $query
+     * @param mixed $value
+     *
+     * @return void
+     */
+    private function whereAge($query, $value)
+    {
+        $age = trim((string) $value);
+        if (!ctype_digit($age)) {
+            $query->whereRaw('1 = 0');
+            return;
+        }
+
+        $query->whereRaw(
+            '(CASE
+                WHEN YEAR(CURDATE()) - YEAR(date_of_birth) > 0 THEN YEAR(CURDATE()) - YEAR(date_of_birth)
+                WHEN MONTH(CURDATE()) - MONTH(date_of_birth) > 0 THEN MONTH(CURDATE()) - MONTH(date_of_birth)
+                ELSE DAY(CURDATE()) - DAY(date_of_birth)
+            END) = ?',
+            [(int) $age]
+        );
+    }
+
     public function getPatientRawData(Request $request)
     {
         $data = $request->all();
@@ -1956,7 +1984,7 @@ class PatientController extends Controller
                     } elseif ($filterObj->columnName === 'gender') {
                         $query->where($filterObj->columnName, $filterObj->value);
                     } elseif ($filterObj->columnName === 'age') {
-                        $query->whereRaw('YEAR(NOW()) - YEAR(date_of_birth) = ? OR ABS(MONTH(date_of_birth) - MONTH(NOW())) = ?  OR ABS(DAY(date_of_birth) - DAY(NOW())) = ?', [$filterObj->value, $filterObj->value, $filterObj->value]);
+                        $this->whereAge($query, $filterObj->value);
                     } elseif ($filterObj->columnName === 'ongoing_treatment_plan') {
                         $query->whereHas('treatmentPlans', function (Builder $query) use ($filterObj) {
                             $query->where('name', 'like', '%' .  $filterObj->value . '%');
