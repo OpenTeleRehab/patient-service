@@ -131,7 +131,7 @@ Route::group(['middleware' => ['auth:api', 'user', 'verify.data.access']], funct
 
     // Assistive technology
     Route::apiResource('patient-assistive-technologies', AssistiveTechnologyController::class)->parameters(['patient-assistive-technologies' => 'assistive_technology_id'])->middleware('role:internal');
-    Route::get('assistive-technologies/get-at-patient', [AssistiveTechnologyController::class, 'getAssistiveTechnologyProvidedPatients'])->middleware('role:internal');
+    Route::get('assistive-technologies/patients/for-global-admin', [AssistiveTechnologyController::class, 'getPatientsForGlobalAdmin'])->middleware('role:internal');
     Route::get('assistive-technologies/get-used-at', [AssistiveTechnologyController::class, 'getUsedAssistiveTechnology'])->middleware('role:internal');
 
     // Admin Service
