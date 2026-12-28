@@ -11,6 +11,7 @@ use App\Helpers\RocketChatHelper;
 use App\Helpers\TherapistServiceHelper;
 use App\Helpers\TranslationHelper;
 use App\Helpers\UserHelper;
+use App\Http\Controllers\Concerns\FiltersByAge;
 use App\Http\Resources\PatientForTherapistRemoveResource;
 use App\Http\Resources\PatientOfRemovePhcWorkerResource;
 use App\Http\Resources\PatientRawDataResource;
@@ -40,6 +41,8 @@ use OpenApi\Spec as OA;
 
 class PatientController extends Controller
 {
+    use FiltersByAge;
+
     /**
      * @param \Illuminate\Http\Request $request
      *
@@ -1776,12 +1779,7 @@ class PatientController extends Controller
         }
 
         if ($request->filled('age')) {
-            $value = $request->input('age');
-            $query->where(function ($query) use ($value) {
-                $query->orWhereRaw('YEAR(CURDATE()) - YEAR(date_of_birth) = ?', [$value])
-                    ->orWhereRaw('(YEAR(CURDATE()) = YEAR(date_of_birth) AND MONTH(CURDATE()) - MONTH(date_of_birth) = ?)', [$value])
-                    ->orWhereRaw('(YEAR(CURDATE()) = YEAR(date_of_birth) AND MONTH(CURDATE()) = MONTH(date_of_birth) AND DAY(CURDATE()) - DAY(date_of_birth) = ?)', [$value]);
-            });
+            $this->whereAge($query, $request->input('age'));
         }
 
         if ($request->filled('treatment_status')) {
@@ -1892,33 +1890,6 @@ class PatientController extends Controller
             'data' => User::all(),
             'domain' => env('APP_DOMAIN')
         ];
-    }
-
-    /**
-     * Keeps the patients whose age, as the patient list shows it, is the given number: the years between the year of
-     * birth and this year, or when that is 0 the months, or when that is 0 too the days.
-     *
-     * @param \Illuminate\Database\Eloquent\Builder|\Illuminate\Database\Query\Builder $query
-     * @param mixed $value
-     *
-     * @return void
-     */
-    private function whereAge($query, $value)
-    {
-        $age = trim((string) $value);
-        if (!ctype_digit($age)) {
-            $query->whereRaw('1 = 0');
-            return;
-        }
-
-        $query->whereRaw(
-            '(CASE
-                WHEN YEAR(CURDATE()) - YEAR(date_of_birth) > 0 THEN YEAR(CURDATE()) - YEAR(date_of_birth)
-                WHEN MONTH(CURDATE()) - MONTH(date_of_birth) > 0 THEN MONTH(CURDATE()) - MONTH(date_of_birth)
-                ELSE DAY(CURDATE()) - DAY(date_of_birth)
-            END) = ?',
-            [(int) $age]
-        );
     }
 
     public function getPatientRawData(Request $request)
