@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Helpers\TranslationHelper;
 use App\Helpers\UserHelper;
+use App\Http\Controllers\Concerns\FiltersByAge;
 use App\Http\Resources\AssistiveTechnologyResource;
 use App\Models\Appointment;
 use App\Models\AssistiveTechnology;
@@ -15,6 +16,8 @@ use Illuminate\Support\Facades\Log;
 
 class AssistiveTechnologyController extends Controller
 {
+    use FiltersByAge;
+
     /**
      * Display a listing of the resource.
      *
@@ -356,12 +359,7 @@ class AssistiveTechnologyController extends Controller
         }
 
         if ($request->filled('age')) {
-            $value = $request->input('age');
-            $query->where(function ($query) use ($value) {
-                $query->whereRaw('YEAR(CURDATE()) - YEAR(users.date_of_birth) = ?', [$value])
-                    ->orWhereRaw('(YEAR(CURDATE()) = YEAR(users.date_of_birth) AND MONTH(CURDATE()) - MONTH(users.date_of_birth) = ?)', [$value])
-                    ->orWhereRaw('(YEAR(CURDATE()) = YEAR(users.date_of_birth) AND MONTH(CURDATE()) = MONTH(users.date_of_birth) AND DAY(CURDATE()) - DAY(users.date_of_birth) = ?)', [$value]);
-            });
+            $this->whereAge($query, $request->input('age'));
         }
 
         $total = (clone $query)->distinct()->count('users.id');
