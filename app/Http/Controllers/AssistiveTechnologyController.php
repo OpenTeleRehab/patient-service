@@ -302,24 +302,88 @@ class AssistiveTechnologyController extends Controller
     }
 
     /**
-     * @return mixed
+     * Patients provided with assistive technology, for the admin portal, read live from this service's database.
+     *
+     * Called by admin-service, which merges the results of the global and VN patient services.
+     * Returns the total and the first `limit` matching patients, ordered by identity. The provision date and assistive
+     * technology conditions apply to the provided items, so each patient only lists the items that match.
+     *
+     * @param \Illuminate\Http\Request $request
+     *
+     * @return array
      */
-    public function getAssistiveTechnologyProvidedPatients()
+    public function getPatientsForGlobalAdmin(Request $request)
     {
-        return AssistiveTechnology::join('users', 'assistive_technologies.patient_id', 'users.id')
-            ->withTrashed()
-            ->get([
-                'assistive_technologies.*',
+        // Joined on the table, so that the items of deleted patients are listed too.
+        $query = AssistiveTechnology::join('users', 'assistive_technologies.patient_id', 'users.id');
+
+        foreach (['country_id', 'clinic_id', 'phc_service_id', 'gender'] as $column) {
+            if ($request->filled($column)) {
+                $query->where('users.' . $column, $request->input($column));
+            }
+        }
+
+        // Each location scope is "clinic in [...] OR PHC service in [...]"; all scopes must match.
+        foreach ((array) $request->input('location_scopes', []) as $scope) {
+            $query->where(function ($query) use ($scope) {
+                $query->whereIn('users.clinic_id', $scope['clinic_ids'] ?? [])
+                    ->orWhereIn('users.phc_service_id', $scope['phc_service_ids'] ?? []);
+            });
+        }
+
+        // Each provision date range is [from, to], both included (Y-m-d); all ranges must match.
+        foreach ((array) $request->input('provision_date_ranges', []) as $range) {
+            $query->whereBetween('assistive_technologies.provision_date', [$range[0], $range[1]]);
+        }
+
+        if ($request->filled('assistive_technology_ids')) {
+            $query->whereIn('assistive_technologies.assistive_technology_id', (array) $request->input('assistive_technology_ids'));
+        }
+
+        if ($request->filled('identity')) {
+            $query->where('users.identity', 'like', '%' . $request->input('identity') . '%');
+        }
+
+        if ($request->filled('search_value')) {
+            $searchValue = '%' . $request->input('search_value') . '%';
+            // The names are kept in admin-service, which sends the ids of those that match the search value.
+            $searchIds = (array) $request->input('search_assistive_technology_ids', []);
+            $query->where(function ($query) use ($searchValue, $searchIds) {
+                $query->where('users.identity', 'like', $searchValue)
+                    ->orWhere('users.gender', 'like', $searchValue)
+                    ->orWhereIn('assistive_technologies.assistive_technology_id', $searchIds);
+            });
+        }
+
+        if ($request->filled('age')) {
+            $value = $request->input('age');
+            $query->where(function ($query) use ($value) {
+                $query->whereRaw('YEAR(CURDATE()) - YEAR(users.date_of_birth) = ?', [$value])
+                    ->orWhereRaw('(YEAR(CURDATE()) = YEAR(users.date_of_birth) AND MONTH(CURDATE()) - MONTH(users.date_of_birth) = ?)', [$value])
+                    ->orWhereRaw('(YEAR(CURDATE()) = YEAR(users.date_of_birth) AND MONTH(CURDATE()) = MONTH(users.date_of_birth) AND DAY(CURDATE()) - DAY(users.date_of_birth) = ?)', [$value]);
+            });
+        }
+
+        $total = (clone $query)->distinct()->count('users.id');
+        $patients = $query
+            ->select([
+                'users.id as patient_id',
                 'users.identity',
-                'users.clinic_id',
-                'users.country_id',
-                'users.phc_service_id',
-                'users.therapist_id',
-                'users.date_of_birth',
-                'users.enabled',
                 'users.gender',
-                'users.id as patient_id'
-            ]);
+                'users.date_of_birth',
+                'users.country_id',
+                'users.clinic_id',
+            ])
+            ->selectRaw('MAX(assistive_technologies.provision_date) as provision_date')
+            ->selectRaw('GROUP_CONCAT(DISTINCT assistive_technologies.assistive_technology_id) as assistive_technology_id')
+            ->groupBy('users.id')
+            ->orderBy('users.identity')
+            ->orderBy('users.id')
+            ->limit((int) $request->input('limit', 60))
+            ->toBase()
+            ->get();
+
+        return ['success' => true, 'total' => $total, 'data' => $patients];
     }
 
     /**
