@@ -244,14 +244,11 @@ class PhoneHelper
      */
     private function countInOtherPatientService(Request $request, string $phone): int
     {
-        // Not set where there is no VN patient service.
-        if (!env('PATIENT_SERVICE_URL')) {
+        if (!PatientServiceHelper::hasOther()) {
             return 0;
         }
 
-        // Krakend sends a request to the VN service by this header: the other one is the global service, or the VN one.
-        $vnCountry = strtoupper(config('settings.vn_country_iso'));
-        $otherCountry = strtoupper((string) $request->header('country')) === $vnCountry ? null : $vnCountry;
+        $otherCountry = PatientServiceHelper::otherCountry($request);
 
         $response = $this->send(fn () => Http::withToken((string) Forwarder::getAccessToken(Forwarder::PATIENT_SERVICE, $otherCountry))
             ->withHeaders($otherCountry ? ['country' => $otherCountry] : [])
