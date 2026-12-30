@@ -12,6 +12,8 @@ use App\Helpers\TherapistServiceHelper;
 use App\Helpers\TranslationHelper;
 use App\Helpers\UserHelper;
 use App\Http\Controllers\Concerns\FiltersByAge;
+use App\Http\Requests\StorePatientRequest;
+use App\Http\Requests\UpdatePatientRequest;
 use App\Http\Resources\PatientForTherapistRemoveResource;
 use App\Http\Resources\PatientOfRemovePhcWorkerResource;
 use App\Http\Resources\PatientRawDataResource;
@@ -21,12 +23,14 @@ use App\Http\Resources\PatientResource;
 use App\Http\Resources\UserChatResource;
 use App\Http\Resources\PatientListMobileResource;
 use App\Http\Resources\ProfileResource;
+use App\Jobs\NotifyNewPatient;
 use App\Models\Activity;
 use App\Models\AssistiveTechnology;
 use App\Models\Forwarder;
 use App\Models\TreatmentPlan;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
@@ -42,6 +46,9 @@ use OpenApi\Spec as OA;
 class PatientController extends Controller
 {
     use FiltersByAge;
+
+    /** What patients may change of their own account; the rest is their health workers' to change. */
+    private const PATIENT_EDITABLE_FIELDS = ['first_name', 'last_name', 'gender', 'date_of_birth', 'language_id'];
 
     /**
      * @param \Illuminate\Http\Request $request
@@ -481,41 +488,70 @@ class PatientController extends Controller
             new OA\Response(response: 401, description: 'Authentication is required'),
         ],
     )]
-    public function store(Request  $request)
+    public function store(StorePatientRequest $request)
     {
-        $data = $request->all();
-        $authUser = Auth::user();
-        $dateOfBirth = null;
-        if ($data['date_of_birth']) {
-            $dateOfBirth = date_create_from_format('d/m/Y', $data['date_of_birth']);
-            $dateOfBirth = date_format($dateOfBirth, config('settings.defaultTimestampFormat'));
-        }
-
-        if (empty($data['phone'])) {
-            return response()->json(['success' => false, 'message' => 'error.phone'], 422);
-        }
-
         try {
-            if (app(PhoneHelper::class)->isTakenByAnotherPatient($request, $data['phone'])) {
-                return response()->json(['success' => false, 'message' => 'error_message.phone_exists'], 409);
-            }
+            $result = app(PhoneHelper::class)->withPhoneLock(
+                $request->input('phone'),
+                fn () => $this->createPatient($request)
+            );
         } catch (PhoneServiceException $e) {
             Log::error('Cannot check the phone of a new patient', ['error' => $e->getMessage()]);
             return response()->json(['success' => false, 'message' => 'error_message.user_add'], 503);
+        }
+
+        if (!$result instanceof User) {
+            return $result;
+        }
+
+        // The patient is saved: a failure from here on must not report the patient as not created.
+        $this->linkToTherapists(
+            $result,
+            Auth::user()->therapist_user_id,
+            $request->input('secondary_therapists') ?: $request->input('supplementary_phc_workers') ?: []
+        );
+
+        return ['success' => true, 'message' => 'success_message.user_add', 'data' => new PatientResource($result)];
+    }
+
+    /**
+     * Creates the patient with their phone in the phone service and their chat user and room, or none of them.
+     *
+     * @param \Illuminate\Http\Request $request
+     *
+     * @return \App\Models\User|\Illuminate\Http\JsonResponse The patient, or why they were not created.
+     *
+     * @throws \App\Exceptions\PhoneServiceException When another service cannot tell whether the phone is taken.
+     */
+    private function createPatient(Request $request)
+    {
+        $data = $request->all();
+        $authUser = Auth::user();
+        $dateOfBirth = $this->parseDateOfBirth($data['date_of_birth'] ?? null);
+
+        if (app(PhoneHelper::class)->isTakenByAnotherPatient($request, $data['phone'])) {
+            return response()->json(['success' => false, 'message' => 'error_message.phone_exists'], 409);
+        }
+
+        try {
+            $organization = app(PhoneHelper::class)->getOrganization();
+        } catch (PhoneServiceException $e) {
+            Log::error('Cannot get the organization of a new patient', ['error' => $e->getMessage()]);
+            return response()->json(['success' => false, 'message' => 'error_message.organization_not_found'], 503);
         }
 
         DB::beginTransaction();
         $user = User::create([
             'therapist_id' => $authUser->user_type === User::GROUP_THERAPIST ? $authUser->therapist_user_id : null,
             'phone' => $data['phone'],
-            'dial_code' => $data['dial_code'],
+            'dial_code' => $data['dial_code'] ?? null,
             'first_name' => $data['first_name'],
             'last_name' => $data['last_name'],
             'country_id' => $authUser->country_id,
             'gender' => $data['gender'],
             'clinic_id' => $authUser->clinic_id ?: null,
             'date_of_birth' => $dateOfBirth,
-            'note' => $data['note'],
+            'note' => $data['note'] ?? null,
             'secondary_therapists' => [],
             'enabled' => true,
             'location' => $data['location'],
@@ -526,72 +562,183 @@ class PatientController extends Controller
             'supplementary_phc_workers' => [],
         ]);
 
-        Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))
-            ->post(env('THERAPIST_SERVICE_URL') . '/therapist/new-patient-notification', [
-                'therapist_ids' => $request->input('secondary_therapists') ?: $request->input('supplementary_phc_workers') ?: [],
-                'patient_first_name' => $user->first_name,
-                'patient_last_name' => $user->last_name,
-            ]);
-
-        $response = Http::withToken(Forwarder::getAccessToken(Forwarder::GADMIN_SERVICE))
-            ->get(env('GADMIN_SERVICE_URL') . '/get-organization', ['sub_domain' => env('APP_NAME')]);
-
-        if ($response->successful()) {
-            $organization = $response->json();
-        } else {
-            return ['success' => false, 'message' => 'error_message.organization_not_found'];
-        }
-
         // The patient app finds the patient by their phone in the phone service: they cannot sign in without it.
         try {
             app(PhoneHelper::class)->addToPhoneService($user, $data['phone'], $organization);
         } catch (PhoneServiceException $e) {
             DB::rollBack();
             Log::error('Cannot add a new patient to the phone service', ['error' => $e->getMessage()]);
-            return ['success' => false, 'message' => 'error_message.user_add'];
+            // It may have been added all the same, when the answer timed out.
+            $this->releasePhone($data['phone']);
+            return response()->json(['success' => false, 'message' => 'error_message.user_add'], 503);
         }
 
-        // Create unique identity.
-        $clinicIdentity = $data['clinic_identity'] ?? '';
-        $phcServiceIdentity = $data['phc_service_identity'];
-        $orgIdentity = str_pad($organization['id'], 4, '0', STR_PAD_LEFT);
-        $identity = 'P' . $orgIdentity . ($clinicIdentity ?: $phcServiceIdentity) .
-            str_pad($user->id, 5, '0', STR_PAD_LEFT);
+        $chatUserId = null;
 
-        // Create chat user.
-        $updateData = $this->createChatUser($identity, $data['last_name'] . ' ' . $data['first_name']);
+        try {
+            $identity = $this->buildIdentity($user, $organization, ($data['clinic_identity'] ?? '') ?: ($data['phc_service_identity'] ?? ''));
 
-        // Create chat room.
-        $chatRoomId = RocketChatHelper::createChatRoom($authUser->therapist_user_id, $identity);
-        TherapistServiceHelper::AddNewChatRoom(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE), $chatRoomId, $authUser->therapist_user_id);
+            // Create chat user.
+            $updateData = $this->createChatUser($identity, $data['last_name'] . ' ' . $data['first_name']);
+            $chatUserId = $updateData['chat_user_id'];
 
-        // Invite secondary therapist.
-        foreach (($request->input('secondary_therapists') ?: $request->input('supplementary_phc_workers') ?: []) as $therapistId) {
-            Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))
-                ->post(env('THERAPIST_SERVICE_URL') . '/transfer', [
-                    'patient_id' => $user->id,
-                    'clinic_id' => $user->clinic_id ?: null,
-                    'phc_service_id' => $user->phc_service_id ?: null,
-                    'from_therapist_id' => $user->therapist_id ?: $user->phc_worker_id,
-                    'to_therapist_id' => $therapistId,
-                    'therapist_type' => 'supplementary',
-                    'status' => 'invited',
-                ]);
-        }
+            // Create chat room.
+            $chatRoomId = RocketChatHelper::createChatRoom($authUser->therapist_user_id, $identity);
 
-        $updateData['identity'] = $identity;
-        $updateData['chat_rooms'] = [$chatRoomId];
+            $updateData['identity'] = $identity;
+            $updateData['chat_rooms'] = [$chatRoomId];
 
-        $user->fill($updateData);
-        $user->save();
+            $user->fill($updateData);
+            $user->save();
 
-        if (!$user) {
+            DB::commit();
+        } catch (\Throwable $e) {
             DB::rollBack();
-            return abort(500);
+            Log::error('Cannot create a new patient', ['error' => $e->getMessage()]);
+            $this->undoCreate($data['phone'], $chatUserId);
+
+            return response()->json(['success' => false, 'message' => 'error_message.user_add'], 503);
         }
 
-        DB::commit();
-        return ['success' => true, 'message' => 'success_message.user_add', 'data' => $user];
+        return $user;
+    }
+
+    /**
+     * The unique identity of a patient, also their chat username.
+     *
+     * @param \App\Models\User $user
+     * @param array $organization
+     * @param string $placeIdentity Of the clinic or PHC service
+     *
+     * @return string
+     */
+    private function buildIdentity(User $user, array $organization, string $placeIdentity): string
+    {
+        return 'P' . str_pad($organization['id'], 4, '0', STR_PAD_LEFT) . $placeIdentity .
+            str_pad($user->id, 5, '0', STR_PAD_LEFT);
+    }
+
+    /**
+     * @param string|null $dateOfBirth As d/m/Y
+     *
+     * @return string|null
+     */
+    private function parseDateOfBirth(?string $dateOfBirth): ?string
+    {
+        return $dateOfBirth
+            ? Carbon::createFromFormat('d/m/Y', $dateOfBirth)->format(config('settings.defaultTimestampFormat'))
+            : null;
+    }
+
+    /**
+     * Adds the chat room of a new patient to their lead and invites the supplementary therapists/PHC workers.
+     *
+     * @param \App\Models\User $user
+     * @param int $leadId
+     * @param array $supplementaryIds
+     *
+     * @return void
+     */
+    private function linkToTherapists(User $user, $leadId, array $supplementaryIds): void
+    {
+        try {
+            TherapistServiceHelper::AddNewChatRoom(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE), $user->chat_rooms[0], $leadId);
+        } catch (\Throwable $e) {
+            Log::error('Cannot add the chat room of a new patient to their lead', [
+                'patient_id' => $user->id,
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        $this->inviteSupplementary($user, $supplementaryIds, [
+            'clinic_id' => $user->clinic_id ?: null,
+            'phc_service_id' => $user->phc_service_id ?: null,
+            'from_therapist_id' => $user->therapist_id ?: $user->phc_worker_id,
+        ]);
+    }
+
+    /**
+     * Invites therapists/PHC workers to the patient and notifies them. Call it once the patient is saved: failures are
+     * only logged.
+     *
+     * @param \App\Models\User $user
+     * @param array $ids
+     * @param array $from Who invites them: `from_therapist_id` and their `clinic_id` and/or `phc_service_id`.
+     *
+     * @return void
+     */
+    private function inviteSupplementary(User $user, array $ids, array $from): void
+    {
+        if (!$ids) {
+            return;
+        }
+
+        foreach ($ids as $id) {
+            try {
+                Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))
+                    ->post(env('THERAPIST_SERVICE_URL') . '/transfer', [
+                        ...$from,
+                        'patient_id' => $user->id,
+                        'to_therapist_id' => $id,
+                        'therapist_type' => 'supplementary',
+                        'status' => 'invited',
+                    ])
+                    ->throw();
+            } catch (\Throwable $e) {
+                Log::error('Cannot invite a supplementary therapist or PHC worker', [
+                    'patient_id' => $user->id,
+                    'therapist_id' => $id,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+
+        NotifyNewPatient::dispatch($user, array_values($ids));
+    }
+
+    /**
+     * Removes what a create that failed left in the other services. Call it after the rollback.
+     *
+     * @param string $phone
+     * @param string|null $chatUserId
+     *
+     * @return void
+     */
+    private function undoCreate(string $phone, ?string $chatUserId): void
+    {
+        $this->releasePhone($phone);
+
+        if (!$chatUserId) {
+            return;
+        }
+
+        try {
+            RocketChatHelper::deleteUser($chatUserId);
+        } catch (\Throwable $e) {
+            Log::error('Cannot remove the chat user of a patient whose create failed', [
+                'chat_user_id' => $chatUserId,
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    /**
+     * Takes the phone of a patient whose create failed out of the phone service: it would otherwise stay taken.
+     *
+     * @param string $phone
+     *
+     * @return void
+     */
+    private function releasePhone(string $phone): void
+    {
+        try {
+            // Another request may have created a patient with it meanwhile: the phone is theirs.
+            if (app(PhoneHelper::class)->countInThisService($phone) === 0) {
+                app(PhoneHelper::class)->removeFromPhoneService($phone);
+            }
+        } catch (\Throwable $e) {
+            Log::error('Cannot remove the phone of a patient whose create failed', ['error' => $e->getMessage()]);
+        }
     }
 
     /**
@@ -678,118 +825,91 @@ class PatientController extends Controller
             new OA\Response(response: 401, description: 'Authentication is required'),
         ],
     )]
-    public function update(Request $request, $id)
+    public function update(UpdatePatientRequest $request, $id)
     {
         try {
             $user = User::findOrFail($id);
-            $data = $request->all();
-            $dataUpdate = [
-                'first_name' => $data['first_name'],
-                'last_name' => $data['last_name'],
-                'gender' => $data['gender'],
-            ];
+            $isPatient = Auth::user()->email !== env('KEYCLOAK_BACKEND_USERNAME');
+            $data = $isPatient ? $request->only(self::PATIENT_EDITABLE_FIELDS) : $request->all();
+            $save = fn () => $this->updatePatient($request, $user, $data);
 
-            if (isset($data['location'])) {
-                $dataUpdate['location'] = $data['location'];
-            }
-
-            if (isset($data['phone']) && $data['phone'] === '') {
-                return response()->json(['success' => false, 'message' => 'error.phone'], 422);
-            }
-
-            if (isset($data['phone']) && app(PhoneHelper::class)->isTakenByAnotherPatient($request, $data['phone'], $user->id)) {
-                return response()->json(['success' => false, 'message' => 'error_message.phone_exists'], 409);
-            }
-
-            if (isset($data['dial_code'])) {
-                $dataUpdate['dial_code'] = $data['dial_code'];
-            }
-
-            if (isset($data['phone'])) {
-                $dataUpdate['phone'] = $data['phone'];
-            }
-
-            if (isset($data['note'])) {
-                $dataUpdate['note'] = $data['note'];
-            }
-
-            if (isset($data['date_of_birth'])) {
-                $dateOfBirth = date_create_from_format('d/m/Y', $data['date_of_birth']);
-                $dataUpdate['date_of_birth'] = date_format($dateOfBirth, config('settings.defaultTimestampFormat'));
-            } else {
-                $dataUpdate['date_of_birth'] = null;
-            }
-
-            if (isset($data['language_id'])) {
-                $dataUpdate['language_id'] = $data['language_id'];
-            }
-
-            if (isset($data['secondary_therapists'])) {
-                $newTherapistIds = array_diff($data['secondary_therapists'], $user->secondary_therapists ?? []);
-
-                if ($newTherapistIds) {
-                    foreach ($newTherapistIds as $therapistId) {
-                        Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))
-                            ->post(env('THERAPIST_SERVICE_URL') . '/transfer', [
-                                'patient_id' => $user->id,
-                                'clinic_id' => $user->clinic_id,
-                                'from_therapist_id' => $user->therapist_id,
-                                'to_therapist_id' => $therapistId,
-                                'therapist_type' => 'supplementary',
-                                'status' => 'invited',
-                            ]);
-                    }
-
-                    Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))
-                        ->post(env('THERAPIST_SERVICE_URL') . '/therapist/new-patient-notification', [
-                            'therapist_ids' => $newTherapistIds,
-                            'patient_first_name' => $user->first_name,
-                            'patient_last_name' => $user->last_name,
-                        ]);
-                }
-
-                // Apply removals; new therapists are added when they accept the invite.
-                $dataUpdate['secondary_therapists'] = array_values(array_intersect($user->secondary_therapists ?? [], $data['secondary_therapists']));
-                $this->handOverToLead($user, array_diff($user->secondary_therapists ?? [], $data['secondary_therapists']), $user->therapist_id);
-            }
-
-            if (isset($data['supplementary_phc_workers'])) {
-                $newPhcWorkerIds = array_diff($data['supplementary_phc_workers'], $user->supplementary_phc_workers ?? []);
-
-                if ($newPhcWorkerIds) {
-                    foreach ($newPhcWorkerIds as $phcWorkerId) {
-                        Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))
-                            ->post(env('THERAPIST_SERVICE_URL') . '/transfer', [
-                                'patient_id' => $user->id,
-                                'phc_service_id' => $user->phc_service_id,
-                                'from_therapist_id' => $user->phc_worker_id,
-                                'to_therapist_id' => $phcWorkerId,
-                                'therapist_type' => 'supplementary',
-                                'status' => 'invited',
-                            ]);
-                    }
-
-                    Http::withToken(Forwarder::getAccessToken(Forwarder::THERAPIST_SERVICE))
-                        ->post(env('THERAPIST_SERVICE_URL') . '/therapist/new-patient-notification', [
-                            'therapist_ids' => $newPhcWorkerIds,
-                            'patient_first_name' => $user->first_name,
-                            'patient_last_name' => $user->last_name,
-                        ]);
-                }
-
-                // Apply removals; new PHC workers are added when they accept the invite.
-                $dataUpdate['supplementary_phc_workers'] = array_values(array_intersect($user->supplementary_phc_workers ?? [], $data['supplementary_phc_workers']));
-                $this->handOverToLead($user, array_diff($user->supplementary_phc_workers ?? [], $data['supplementary_phc_workers']), $user->phc_worker_id);
-            }
-
-            $dataUpdate['chat_rooms'] = $user->chat_rooms;
-            app(PhoneHelper::class)->updatePatient($user, $dataUpdate);
+            return isset($data['phone'])
+                ? app(PhoneHelper::class)->withPhoneLock($data['phone'], $save)
+                : $save();
         } catch (PhoneServiceException $e) {
             Log::error('Cannot change the phone of a patient', ['patient_id' => $id, 'error' => $e->getMessage()]);
             return response()->json(['success' => false, 'message' => 'error_message.user_update'], 503);
-        } catch (\Exception $e) {
-            return ['success' => false, 'message' => $e->getMessage()];
+        } catch (ModelNotFoundException $e) {
+            return response()->json(['success' => false, 'message' => 'error_message.user_update'], 404);
+        } catch (\Throwable $e) {
+            Log::error('Cannot update a patient', ['patient_id' => $id, 'error' => $e->getMessage()]);
+            return response()->json(['success' => false, 'message' => 'error_message.user_update'], 500);
         }
+    }
+
+    /**
+     * @param \Illuminate\Http\Request $request
+     * @param \App\Models\User $user
+     * @param array $data What the caller may change.
+     *
+     * @return array|\Illuminate\Http\JsonResponse
+     *
+     * @throws \App\Exceptions\PhoneServiceException
+     */
+    private function updatePatient(Request $request, User $user, array $data)
+    {
+        if (isset($data['phone']) && app(PhoneHelper::class)->isTakenByAnotherPatient($request, $data['phone'], $user->id)) {
+            return response()->json(['success' => false, 'message' => 'error_message.phone_exists'], 409);
+        }
+
+        $dataUpdate = [
+            'first_name' => $data['first_name'],
+            'last_name' => $data['last_name'],
+            'gender' => $data['gender'],
+            'date_of_birth' => $this->parseDateOfBirth($data['date_of_birth'] ?? null),
+            'chat_rooms' => $user->chat_rooms,
+        ];
+
+        foreach (['location', 'dial_code', 'phone', 'language_id'] as $field) {
+            if (isset($data[$field])) {
+                $dataUpdate[$field] = $data[$field];
+            }
+        }
+
+        // Null when the note is cleared.
+        if (array_key_exists('note', $data)) {
+            $dataUpdate['note'] = $data['note'];
+        }
+
+        // New members are only invited: they are added when they accept. Removals apply right away.
+        $newIds = [];
+        $removedIds = [];
+        foreach (['secondary_therapists', 'supplementary_phc_workers'] as $field) {
+            $currentIds = $user->$field ?? [];
+            $ids = $data[$field] ?? $currentIds;
+            $newIds[$field] = array_diff($ids, $currentIds);
+            $removedIds[$field] = array_diff($currentIds, $ids);
+
+            if (isset($data[$field])) {
+                $dataUpdate[$field] = array_values(array_intersect($currentIds, $ids));
+            }
+        }
+
+        // The phone moves last, in another service: when that fails, nothing here is changed either.
+        DB::transaction(function () use ($user, $dataUpdate, $removedIds) {
+            $this->handOverToLead($user, $removedIds['secondary_therapists'], $user->therapist_id);
+            $this->handOverToLead($user, $removedIds['supplementary_phc_workers'], $user->phc_worker_id);
+            app(PhoneHelper::class)->updatePatient($user, $dataUpdate);
+        });
+
+        $this->inviteSupplementary($user, $newIds['secondary_therapists'], [
+            'clinic_id' => $user->clinic_id,
+            'from_therapist_id' => $user->therapist_id,
+        ]);
+        $this->inviteSupplementary($user, $newIds['supplementary_phc_workers'], [
+            'phc_service_id' => $user->phc_service_id,
+            'from_therapist_id' => $user->phc_worker_id,
+        ]);
 
         return ['success' => true, 'message' => 'success_message.user_update'];
     }

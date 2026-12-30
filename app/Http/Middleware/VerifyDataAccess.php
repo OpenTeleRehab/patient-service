@@ -234,6 +234,12 @@ class VerifyDataAccess
             return $deny();
         }
 
+        // The same for the patient id in the route (e.g. /patient/{patient_id})
+        $routePatientId = $request->route('patient_id');
+        if ($user && $routePatientId !== null && (int)$user->id !== (int)$routePatientId) {
+            return $deny();
+        }
+
         // Country header check
         if ($countryHeader) {
             $country = Cache::remember("country_iso_code_{$countryHeader}", 86400, function () use ($countryHeader) {

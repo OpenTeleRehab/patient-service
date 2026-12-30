@@ -109,7 +109,7 @@ class User extends Authenticatable implements OAuthenticatable
      * @var array
      */
     protected $hidden = [
-        'password', 'remember_token',
+        'password', 'remember_token', 'otp_code',
     ];
 
     /**
@@ -262,7 +262,7 @@ class User extends Authenticatable implements OAuthenticatable
     public function sendAccountDisabledPush(): void
     {
         $this->devices->pluck('fcm_token')->filter()->unique()->each(
-            fn ($fcmToken) => SendAccountDisabledPush::dispatch($fcmToken)
+            fn ($fcmToken) => SendAccountDisabledPush::dispatch($fcmToken)->afterCommit()
         );
     }
 

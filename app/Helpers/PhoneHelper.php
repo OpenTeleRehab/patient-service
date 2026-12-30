@@ -5,9 +5,11 @@ namespace App\Helpers;
 use App\Exceptions\PhoneServiceException;
 use App\Models\Forwarder;
 use App\Models\User;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -18,6 +20,38 @@ use Illuminate\Support\Facades\Log;
 class PhoneHelper
 {
     const TIMEOUT_SECONDS = 10;
+
+    // Longer than saving a patient takes, which calls several services one after the other.
+    const LOCK_SECONDS = 180;
+    const LOCK_WAIT_SECONDS = 10;
+
+    /**
+     * Runs the check of the phone and the save that follows it while no other request of this service saves a patient
+     * with it, so two requests at once cannot both pass the check. The other country's service has its own locks.
+     *
+     * @param string $phone
+     * @param callable $callback
+     *
+     * @return mixed What the callback returns.
+     *
+     * @throws \App\Exceptions\PhoneServiceException When another request holds the lock for too long.
+     */
+    public function withPhoneLock(string $phone, callable $callback)
+    {
+        $lock = Cache::lock('patient-phone:' . $phone, self::LOCK_SECONDS);
+
+        try {
+            $lock->block(self::LOCK_WAIT_SECONDS);
+        } catch (LockTimeoutException $e) {
+            throw new PhoneServiceException('Timed out waiting for the lock of the phone', 0, $e);
+        }
+
+        try {
+            return $callback();
+        } finally {
+            $lock->release();
+        }
+    }
 
     /**
      * Whether another patient signs in with the phone: of this service, of the other country's one, or of any
@@ -221,7 +255,7 @@ class PhoneHelper
      *
      * @throws \App\Exceptions\PhoneServiceException
      */
-    private function getOrganization(): array
+    public function getOrganization(): array
     {
         $response = $this->send(fn () => Http::withToken(Forwarder::getAccessToken(Forwarder::GADMIN_SERVICE))
             ->timeout(self::TIMEOUT_SECONDS)
