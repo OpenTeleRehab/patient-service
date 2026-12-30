@@ -81,7 +81,7 @@ class KeycloakHelper
      */
     public static function getPatientAccessToken(?string $country = null)
     {
-        $isVn = strtoupper((string) $country) === strtoupper(config('settings.vn_country_iso'));
+        $isVn = PatientServiceHelper::isVn($country);
         $cacheKey = $isVn ? self::VN_PATIENT_ACCESS_TOKEN : self::PATIENT_ACCESS_TOKEN;
         $accessToken = Cache::get($cacheKey);
 
@@ -95,7 +95,7 @@ class KeycloakHelper
         }
 
         // Krakend sends a request to the VN patient service by its `country` header.
-        $response = Http::withHeaders($isVn ? ['country' => strtoupper(config('settings.vn_country_iso'))] : [])
+        $response = Http::withHeaders($isVn ? ['country' => PatientServiceHelper::vnCountry()] : [])
             ->post(env('PATIENT_SERVICE_URL') . '/auth/login', [
                 'email' => env('KEYCLOAK_BACKEND_USERNAME'),
                 'pin' => env('PATIENT_BACKEND_PIN'),

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Events\LoginEvent;
+use App\Helpers\PatientServiceHelper;
 use App\Http\Resources\ProfileResource;
 use App\Models\Device;
 use App\Models\Forwarder;
@@ -308,15 +309,11 @@ class AuthController extends Controller
      */
     private function deleteDeviceFromOtherPatientService(Request $request, string $fcmToken, ?string $deviceId, ?string $voipToken): void
     {
-        // Not set where there is no VN patient service.
-        if (!env('PATIENT_SERVICE_URL')) {
+        if (!PatientServiceHelper::hasOther()) {
             return;
         }
 
-        // Krakend sends a request to this service, the VN one, by the same header.
-        $vnCountry = strtoupper(config('settings.vn_country_iso'));
-        $isVn = strtoupper((string) $request->header('country')) === $vnCountry;
-        $otherCountry = $isVn ? null : $vnCountry;
+        $otherCountry = PatientServiceHelper::otherCountry($request);
 
         try {
             $response = Http::withToken((string) Forwarder::getAccessToken(Forwarder::PATIENT_SERVICE, $otherCountry))
